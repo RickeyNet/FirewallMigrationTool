@@ -541,6 +541,73 @@ DEFAULT_OUTPUT_BASES = {"", "ftd_config", "pa_config", "fg_config"}
 
 DEFAULT_DIR = APP_DIR
 
+
+# ---------------------------------------------------------------------------
+# Config Viewer helpers (no Tk needed, so they can be tested directly)
+# ---------------------------------------------------------------------------
+VIEWER_DEFAULT_BASE = "ftd_config"
+VIEWER_NOT_TEXT_MESSAGE = (
+    "This file is not text, so it cannot be shown here.\n\n"
+    "The Config Viewer shows text files: converted JSON and FortiGate .conf "
+    "output, and FortiGate YAML, Palo Alto XML, Cisco ASA text and FTD JSON "
+    "source files."
+)
+
+
+def find_viewer_files(config_dir: str, base: str) -> list[str]:
+    """Converted-output files for ``base`` in ``config_dir``.
+
+    Lists ``{base}_*.json`` (FTD / PAN-OS output) and ``{base}.conf``
+    (FortiGate output). The folder and base name are matched as plain text,
+    so names containing ``[``, ``]``, ``*`` or ``?`` work.
+    """
+    stem = os.path.join(glob.escape(config_dir), glob.escape(base))
+    files = sorted(glob.glob(stem + "_*.json"))
+    conf = os.path.join(config_dir, base + ".conf")
+    if os.path.isfile(conf):
+        files.append(conf)
+    return files
+
+
+def read_viewer_file(filepath: str) -> str:
+    """Text to show in the Config Viewer for ``filepath``. Never raises.
+
+    JSON is re-indented (keeping non-English characters readable); any other
+    text is shown as it is. A byte-order mark is dropped, UTF-16 files are
+    decoded, and bytes that are not valid UTF-8 are shown as replacement
+    characters instead of failing. Unreadable and non-text files give a
+    plain message.
+    """
+    try:
+        with open(filepath, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        return f"Could not read this file: {exc}"
+
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        raw = data.decode("utf-16", errors="replace")
+    elif b"\x00" in data:
+        return VIEWER_NOT_TEXT_MESSAGE
+    else:
+        try:
+            raw = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raw = data.decode("utf-8-sig", errors="replace")
+
+    try:
+        return json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return raw
+
+
+def follow_default_base(var: Any, name: str) -> None:
+    """Set ``var`` to ``name`` unless the user typed a name of their own.
+
+    ``var`` may be None (the tab that owns it is not built yet).
+    """
+    if var is not None and var.get().strip() in DEFAULT_OUTPUT_BASES:
+        var.set(name)
+
 # Convert tab input-field label for each source platform. File inputs follow
 # one pattern, "<Source> Config (<format>):". A Cisco FTD source read over the
 # live API takes a host instead of a file, so it keeps its own wording.
@@ -1770,6 +1837,7 @@ class App(tk.Tk):
             self.imp_host_label.configure(text="PAN-OS Host / IP:")
             if self.imp_base_var.get().strip() in DEFAULT_OUTPUT_BASES:
                 self.imp_base_var.set("pa_config")
+            follow_default_base(getattr(self, "viewer_base_var", None), "pa_config")
             self.imp_workers_label.configure(foreground=self._colors["fg_dim"])
             self.imp_workers_spin.configure(state=tk.DISABLED)
             self.imp_deploy_cb.configure(text="Commit after import")
@@ -1836,6 +1904,7 @@ class App(tk.Tk):
             self.imp_host_label.configure(text="FortiGate Host / IP:")
             if self.imp_base_var.get().strip() in DEFAULT_OUTPUT_BASES:
                 self.imp_base_var.set("fg_config")
+            follow_default_base(getattr(self, "viewer_base_var", None), "fg_config")
             self.imp_workers_label.configure(foreground=self._colors["fg_dim"])
             self.imp_workers_spin.configure(state=tk.DISABLED)
             self.imp_deploy_cb.configure(text="(not applicable)")
@@ -1862,6 +1931,7 @@ class App(tk.Tk):
             self.imp_host_label.configure(text="FTD Host / IP:")
             if self.imp_base_var.get().strip() in DEFAULT_OUTPUT_BASES:
                 self.imp_base_var.set("ftd_config")
+            follow_default_base(getattr(self, "viewer_base_var", None), "ftd_config")
             self.imp_workers_label.configure(foreground=self._colors["fg"])
             self.imp_workers_spin.configure(state=tk.NORMAL)
             self.imp_deploy_cb.configure(text="Deploy after import")
@@ -3603,13 +3673,16 @@ class App(tk.Tk):
         )
 
         ttk.Label(top, text="JSON Base Name:").grid(row=1, column=0, sticky=tk.W, pady=3)
-        self.viewer_base_var = tk.StringVar(value="ftd_config")
+        self.viewer_base_var = tk.StringVar(value=VIEWER_DEFAULT_BASE)
         ttk.Entry(top, textvariable=self.viewer_base_var, width=30).grid(
             row=1, column=1, sticky=tk.W, padx=4,
         )
 
         ttk.Button(top, text="Load Files", command=self._load_viewer_files).grid(
             row=1, column=2, padx=4,
+        )
+        ttk.Button(top, text="Open File...", command=self._open_viewer_file).grid(
+            row=1, column=3, padx=4,
         )
 
         top.columnconfigure(1, weight=1)
@@ -3682,48 +3755,61 @@ class App(tk.Tk):
             self.viewer_dir_var.set(d)
 
     def _load_viewer_files(self) -> None:
-        """Scan the config directory for JSON files matching the base name."""
+        """List the converted-output files matching the base name."""
         config_dir = self.viewer_dir_var.get().strip()
-        base = self.viewer_base_var.get().strip() or "ftd_config"
+        base = self.viewer_base_var.get().strip() or VIEWER_DEFAULT_BASE
 
         if not config_dir or not os.path.isdir(config_dir):
             messagebox.showerror("Invalid Directory", "Please select a valid config directory.")
             return
 
-        pattern = os.path.join(config_dir, f"{base}_*.json")
-        files = sorted(glob.glob(pattern))
+        files = find_viewer_files(config_dir, base)
 
         self.viewer_listbox.delete(0, tk.END)
         self._viewer_files = files
 
         if not files:
-            messagebox.showinfo("No Files", f"No files matching '{base}_*.json' found in:\n{config_dir}")
+            messagebox.showinfo(
+                "No Files",
+                f"No files named '{base}_*.json' or '{base}.conf' found in:\n{config_dir}\n\n"
+                "Use Open File... to view any other file.",
+            )
             return
 
         for f in files:
             self.viewer_listbox.insert(tk.END, os.path.basename(f))
 
+    def _open_viewer_file(self) -> None:
+        """Ask for one file of any kind and show it."""
+        path = filedialog.askopenfilename(
+            title="Open a File in the Config Viewer",
+            initialdir=self.viewer_dir_var.get().strip() or None,
+            filetypes=[
+                ("Config files", "*.json *.conf *.yaml *.yml *.xml *.txt *.cfg"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        self.viewer_listbox.delete(0, tk.END)
+        self._viewer_files = [path]
+        self.viewer_listbox.insert(tk.END, os.path.basename(path))
+        self.viewer_listbox.selection_set(0)
+        self._show_viewer_file(path)
+
     def _on_viewer_select(self, event: Optional[Any]) -> None:
-        """Display the selected JSON file in the viewer."""
+        """Display the selected file in the viewer."""
         sel = self.viewer_listbox.curselection()
         if not sel:
             return
         idx = sel[0]
         if idx >= len(self._viewer_files):
             return
+        self._show_viewer_file(self._viewer_files[idx])
 
-        filepath = self._viewer_files[idx]
-        try:
-            with open(filepath, "r", encoding="utf-8") as fh:
-                raw = fh.read()
-            # Pretty-print if valid JSON
-            try:
-                data = json.loads(raw)
-                display = json.dumps(data, indent=2)
-            except (json.JSONDecodeError, ValueError):
-                display = raw
-        except OSError as exc:
-            display = f"Error reading file: {exc}"
+    def _show_viewer_file(self, filepath: str) -> None:
+        """Put one file's contents in the right pane."""
+        display = read_viewer_file(filepath)
 
         self.viewer_text.configure(state=tk.NORMAL)
         self.viewer_text.delete("1.0", tk.END)
@@ -4415,22 +4501,29 @@ class App(tk.Tk):
         # ----- Config Viewer Tab -----
         put(f"Tab {viewer_tab_num}: Config Viewer\n", "h1")
         put("=" * 70 + "\n\n", "separator")
-        put("Browse and search the generated JSON files without leaving the "
-            "application. (Designed for FTD / PAN-OS JSON output; FortiGate "
-            ".conf output is plain text and is not displayed here.)\n\n")
+        put("Browse and search the converted files without leaving the "
+            "application: FTD / PAN-OS JSON output and FortiGate .conf output. "
+            "Open File... shows any single text file, such as a FortiGate YAML, "
+            "Palo Alto XML, Cisco ASA or FTD JSON source file.\n\n")
 
         put("How to Use\n", "h2")
-        put("1.  Set the Config Directory to the folder with your JSON files.\n", "bullet")
+        put("1.  Set the Config Directory to the folder with your converted files. "
+            "Starting a conversion fills in the folder and base name for you.\n", "bullet")
         put("2.  Enter the JSON Base Name (e.g., ", "bullet")
         put("ftd_config", "code")
         put(" or ", "bullet")
         put("pa_config", "code")
+        put(" or ", "bullet")
+        put("fg_config", "code")
         put(").\n", "bullet")
         put("3.  Click ", "bullet")
         put("Load Files", "bold")
-        put(". The left pane shows all matching files.\n", "bullet")
-        put("4.  Click a file to view its contents (auto-formatted as "
-            "pretty-printed JSON) in the right pane.\n", "bullet")
+        put(". The left pane shows all matching files. To view any other "
+            "file, click ", "bullet")
+        put("Open File...", "bold")
+        put(" and pick it.\n", "bullet")
+        put("4.  Click a file to view its contents in the right pane (JSON is "
+            "auto-formatted; other text is shown as it is).\n", "bullet")
         put("5.  Use the Search bar to find text within the displayed file:\n", "bullet")
         put("    \u2013  Type a term and press Enter or click Find Next.\n", "sub_bullet")
         put("    \u2013  Click Find Prev to search backward.\n", "sub_bullet")
@@ -4960,7 +5053,21 @@ class App(tk.Tk):
             return None
         return str(num)
 
+    def _sync_viewer_to_convert(self) -> None:
+        """Point the Config Viewer at the Convert tab's output folder and name."""
+        viewer_dir = getattr(self, "viewer_dir_var", None)
+        viewer_base = getattr(self, "viewer_base_var", None)
+        if viewer_dir is None or viewer_base is None:
+            return
+        outdir = self.conv_outdir_var.get().strip()
+        base = self.conv_output_var.get().strip()
+        if outdir:
+            viewer_dir.set(outdir)
+        if base:
+            viewer_base.set(base)
+
     def _run_convert(self) -> None:
+        self._sync_viewer_to_convert()
         is_asa = self._current_source == "Cisco ASA"
         is_pa_source = self._current_source == "Palo Alto"
         is_ftd_source = self._current_source == "Cisco FTD"

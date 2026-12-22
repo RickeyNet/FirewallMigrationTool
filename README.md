@@ -1782,7 +1782,7 @@ This tab pushes a STIG-compliant SNMPv3 configuration to an FDM-managed FTD. FDM
 
 ### Tab 5: Config Viewer
 
-This tab lets you browse and search the generated JSON configuration files without leaving the application.
+This tab lets you browse and search the converted files (FTD / PAN-OS JSON and FortiGate `.conf`) without leaving the application. **Open File...** shows any single text file, such as a FortiGate YAML, Palo Alto XML, Cisco ASA or FTD JSON source file.
 
 #### Fields
 
@@ -1795,7 +1795,7 @@ This tab lets you browse and search the generated JSON configuration files witho
 
 1. Set the **Config Directory** to the folder with your converted JSON files.
 2. Enter the **JSON Base Name** (e.g., `ftd_config` or `pa_config`).
-3. Click **Load Files**. The left pane populates with all matching `{base}_*.json` files.
+3. Click **Load Files**. The left pane populates with all matching `{base}_*.json` files and `{base}.conf`. Starting a conversion fills in the folder and base name for you. To view any other file, click **Open File...**.
 4. Click any file in the left pane to display its contents (auto-formatted as pretty-printed JSON) in the right pane.
 5. Use the **Search** bar to find text within the displayed file:
    - Type a search term and press **Enter** or click **Find Next**.

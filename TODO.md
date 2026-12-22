@@ -303,10 +303,15 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     confirmation dialog names exactly the types that will be deleted.
     Tests: `tests/test_gui_cleanup_options.py`.
 
-- [ ] Audit Config Viewer tab for target-specific behavior
+- [x] Audit Config Viewer tab for target-specific behavior
   - Scope: Verify whether the Viewer handles YAML (FG), XML (PA), JSON (FTD/PAN-OS
     exports) appropriately, or hide/disable the tab for unsupported targets.
   - Priority: Medium - unknown impact until audited.
+  - Done: Audited in `docs/config-viewer-audit.md` and the failures fixed. The Viewer
+    lists FortiGate `.conf` output, an "Open File..." button shows any single text file
+    (YAML, XML, ASA text, FTD JSON exports), files in any encoding display, the base
+    name follows the chosen target and the last conversion, and base names are matched
+    as plain text. Tests: `tests/test_gui_config_viewer.py`.
 
 - [x] Update Help tab to reflect FTD-username repurposing and new source/target pairs
   - Done: The Convert field is described as "HA Port (optional) / FTD Username" with both
