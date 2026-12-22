@@ -66,3 +66,8 @@ jobs:
       # The exact versions the built .exe bundles.
       - name: Audit pinned build dependencies
         run: python -m pip_audit -r requirements-lock.txt
+
+      # The build and test tools (and whatever they pull in). They never ship
+      # in the .exe, but they run on developer machines and in the build.
+      - name: Audit development and build dependencies
+        run: python -m pip_audit -r requirements-dev.txt
