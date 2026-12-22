@@ -36,6 +36,7 @@ vpn_ipsec_phase2:
 vpn_ssl_settings:
   servercert: Fortinet_Factory
   port: 10443
+  source-interface: [wan1]
 vpn_ssl_web_portal:
   - full-access: {tunnel-mode: enable}
 router_static:
@@ -236,6 +237,70 @@ vpn_ssl_settings:
         "router bgp": 1,
         "router rip": 1,
     }
+
+
+# What ``show full-configuration`` writes for features nobody configured.
+DEFAULTS_ONLY_YAML = """
+vpn_ssl_settings:
+  status: enable
+  reqclientcert: disable
+  servercert: Fortinet_Factory
+  port: 10443
+  idle-timeout: 300
+  tunnel-ip-pools: [SSLVPN_TUNNEL_ADDR1]
+  source-interface: ''
+router_ospf:
+  abr-type: standard
+  router-id: 0.0.0.0
+  default-metric: 10
+  distance: 110
+  area: []
+  redistribute:
+    - connected: {status: disable, metric: 0}
+    - static: {status: disable, metric: 0}
+router_bgp:
+  as: 0
+  router-id: 0.0.0.0
+  keepalive-timer: 60
+  holdtime-timer: 180
+  neighbor: []
+  redistribute:
+    - connected: {status: disable}
+router_rip:
+  default-metric: 1
+  version: 2
+  redistribute:
+    - connected: {status: disable}
+"""
+
+
+def test_settings_sections_with_only_default_values_are_not_reported():
+    assert find_unsupported_sections(yaml.safe_load(DEFAULTS_ONLY_YAML)) == []
+
+
+def test_each_settings_section_is_reported_once_a_feature_field_is_set():
+    cases = {
+        "vpn ssl settings": ("vpn_ssl_settings", {"source-interface": "wan1"}),
+        "router ospf": ("router_ospf", {"area": [{"0.0.0.0": {}}]}),
+        "router bgp": ("router_bgp", {"as": 65001}),
+        "router rip": ("router_rip", {"network": [{1: {"prefix": "10.0.0.0/8"}}]}),
+    }
+    for section, (key, extra) in cases.items():
+        config = yaml.safe_load(DEFAULTS_ONLY_YAML)
+        config[key].update(extra)
+        assert _counts(find_unsupported_sections(config)) == {section: 1}, section
+
+
+def test_router_id_or_string_as_number_alone_counts_as_in_use():
+    config = {"router_ospf": {"router_id": "1.1.1.1"}, "router_bgp": {"as": "65001"}}
+    assert _counts(find_unsupported_sections(config)) == {
+        "router ospf": 1, "router bgp": 1}
+
+
+def test_switched_off_ssl_vpn_is_not_reported():
+    config = {"vpn_ssl_settings": {"status": "disable", "source-interface": "wan1",
+                                   "authentication-rule": [{1: {"groups": "g"}}]}}
+    assert find_unsupported_sections(config) == []
 
 
 def test_report_does_not_change_the_config():

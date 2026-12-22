@@ -10,7 +10,9 @@ Key names follow the parsed YAML the converters read: the FortiGate
 ``config`` path joined with underscores, hyphens kept
 (``config vpn ipsec phase1-interface`` -> ``vpn_ipsec_phase1-interface``).
 Table sections are lists of ``{NAME: {props}}`` entries; settings sections
-(``router_ospf``, ``vpn_ssl_settings``) are a single mapping.
+(``router_ospf``, ``vpn_ssl_settings``) are a single mapping, reported only
+when it configures the feature and not when it holds just the default values
+a full export writes.
 """
 from typing import Any, Dict, List, Tuple
 
@@ -77,12 +79,23 @@ _SECTIONS: Tuple[Tuple[str, str, str], ...] = (
      "for them."),
 )
 
-# Sections that are one settings block, not a table of named entries. Their
-# nested blocks (``config area``, ``config neighbor``) are part of the one
-# block, so the section counts as one however it is laid out.
-_SETTINGS_SECTIONS = frozenset(
-    {"vpn_ssl_settings", "router_ospf", "router_bgp", "router_rip"}
-)
+# Sections that are one settings block, not a table of named entries. A full
+# export (``show full-configuration``) writes these blocks for every firewall,
+# filled with default values, so the block being present says nothing. Each
+# maps to the fields that are only set when the feature is really in use;
+# the section is reported, as one entry, when any of them is set. Nested
+# blocks a full export always writes (``config redistribute``) are left out.
+_SETTINGS_SECTIONS: Dict[str, Tuple[str, ...]] = {
+    "vpn_ssl_settings": ("source-interface", "authentication-rule"),
+    "router_ospf": ("router-id", "area", "network", "ospf-interface",
+                    "neighbor", "summary-address"),
+    "router_bgp": ("as", "router-id", "neighbor", "neighbor-group",
+                   "neighbor-range", "network", "aggregate-address"),
+    "router_rip": ("network", "interface", "neighbor"),
+}
+
+# What a full export writes for a field nobody set.
+_UNSET_VALUES = frozenset({"", "0", "0.0.0.0", "none", "null"})
 
 # Policy fields that attach a UTM (security) profile to a rule.
 _UTM_PROFILE_FIELDS: Tuple[str, ...] = (
@@ -141,14 +154,44 @@ def _has_value(value: Any) -> bool:
     return True
 
 
+def _is_set(value: Any) -> bool:
+    """True when a settings field holds something other than its default."""
+    if isinstance(value, (list, tuple, dict, set)):
+        return _has_value(value)
+    if value is None:
+        return False
+    return str(value).strip().lower() not in _UNSET_VALUES
+
+
+def _settings_in_use(section: Any, fields: Tuple[str, ...]) -> bool:
+    """True when a settings block configures its feature, not just defaults.
+
+    The block is a mapping, or a list of mappings that together make one
+    block. It is in use when any of ``fields`` is set, unless the block
+    itself is switched off (``status: disable``).
+    """
+    if isinstance(section, dict):
+        parts: List[Any] = [section]
+    elif isinstance(section, list):
+        parts = section
+    else:
+        return False
+    block: Dict[str, Any] = {}
+    for part in parts:
+        if isinstance(part, dict):
+            block.update({_normalize_key(k): v for k, v in part.items()})
+    if str(block.get("status", "")).strip().lower() == "disable":
+        return False
+    return any(_is_set(block.get(_normalize_key(f))) for f in fields)
+
+
 def _count_entries(section: Any) -> int:
-    """Count the entries of one parsed section.
+    """Count the entries of one parsed table section.
 
     A list is a table: each non-empty item is one entry. A mapping whose
     values are all mappings is a table keyed by name. Any other non-empty
-    mapping is a settings block and counts as one. The caller caps the
-    sections in ``_SETTINGS_SECTIONS`` at one, since a settings block made
-    only of nested blocks looks the same as a table keyed by name.
+    mapping counts as one. Settings sections (``_SETTINGS_SECTIONS``) are
+    not counted here; see :func:`_settings_in_use`.
     """
     if isinstance(section, list):
         return sum(1 for entry in section if entry)
@@ -203,9 +246,11 @@ def find_unsupported_sections(fg_config: Any) -> List[Dict[str, Any]]:
             )
 
     for key, section, consequence in _SECTIONS:
-        count = _count_entries(config.get(_normalize_key(key)))
+        value = config.get(_normalize_key(key))
         if key in _SETTINGS_SECTIONS:
-            count = min(count, 1)
+            count = int(_settings_in_use(value, _SETTINGS_SECTIONS[key]))
+        else:
+            count = _count_entries(value)
         add(section, count, consequence)
 
     policies = _policy_properties(config.get("firewall_policy"))
