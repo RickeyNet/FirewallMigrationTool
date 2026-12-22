@@ -528,6 +528,62 @@ class FTDBulkDelete(FTDBaseClient):
 
         return not failure_flag[0]
     
+    # NAT rule containers: kind -> (container list path, rule collection, label)
+    _NAT_KINDS = {
+        "object": ("/policy/objectnatpolicies", "objectnatrules", "Object NAT Rules"),
+        "manual": ("/policy/manualnatpolicies", "manualnatrules", "Manual NAT Rules"),
+    }
+
+    def delete_all_nat_rules(
+        self,
+        kind: str,
+        dry_run: bool = False,
+        max_workers: int = 1,
+        max_attempts: int = 4,
+        base_backoff: float = 0.3,
+        max_jitter: float = 0.25,
+    ) -> bool:
+        """
+        Delete every NAT rule of one kind ("object" or "manual").
+
+        NAT rules live inside containers whose ids differ per device, so the
+        containers are listed first and each one is emptied with
+        delete_all_custom_objects. The containers themselves are kept.
+
+        Returns:
+            True if every container was listed and emptied without a failure
+        """
+        list_path, collection, label = self._NAT_KINDS[kind]
+        containers = self.get_all_objects(list_path)
+        if containers is None:
+            _out(QUIET, f"\n{'='*60}")
+            _out(QUIET, f"Processing {label}")
+            _out(QUIET, f"{'='*60}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', f'{label} listing', 'could not retrieve the NAT policies')}")
+            return False
+
+        containers = [c for c in containers if c.get("id")]
+        if not containers:
+            _out(NORMAL, f"  No {label.lower()} found in FTD")
+            return True
+
+        all_ok = True
+        for container in containers:
+            title = label
+            if len(containers) > 1:
+                title = f"{label} ({container.get('name') or container['id']})"
+            ok = self.delete_all_custom_objects(
+                f"{list_path}/{container['id']}/{collection}",
+                title,
+                dry_run,
+                max_workers,
+                max_attempts,
+                base_backoff,
+                max_jitter,
+            )
+            all_ok = all_ok and ok
+        return all_ok
+
     @staticmethod
     def _parse_port_number(hardware_name: str) -> Optional[int]:
         """
@@ -1360,6 +1416,9 @@ Examples:
   # Delete all rules
   python ftd_api_cleanup.py --host 192.168.1.1 -u admin --delete-rules
 
+  # Delete all NAT rules (object NAT and manual NAT)
+  python ftd_api_cleanup.py --host 192.168.1.1 -u admin --delete-nat-rules
+
   # Delete all security zones
   python ftd_api_cleanup.py --host 192.168.1.1 -u admin --delete-security-zones
   
@@ -1428,6 +1487,7 @@ Examples:
     parser.add_argument('--delete-security-zones', action='store_true', help='Delete all security zones')
     parser.add_argument('--delete-routes', action='store_true', help='Delete all static routes')
     parser.add_argument('--delete-rules', action='store_true', help='Delete all access rules')
+    parser.add_argument('--delete-nat-rules', action='store_true', help='Delete all NAT rules (object NAT and manual NAT)')
     parser.add_argument('--delete-snmp', action='store_true', help='Delete all SNMP hosts and SNMP users')
     parser.add_argument('--delete-subinterfaces', action='store_true', help='Delete all subinterfaces')
     parser.add_argument('--delete-etherchannels', action='store_true', help='Delete all EtherChannels')
@@ -1443,7 +1503,8 @@ Examples:
                 args.delete_address_objects, args.delete_address_groups,
                 args.delete_service_objects, args.delete_service_groups,
                 args.delete_security_zones, args.delete_snmp,
-                args.delete_routes, args.delete_rules, args.delete_all,
+                args.delete_routes, args.delete_rules, args.delete_nat_rules,
+                args.delete_all,
                 args.delete_subinterfaces, args.delete_etherchannels,
                 args.delete_bridge_groups, args.reset_physical_interfaces,
                 args.delete_all_interfaces]):
@@ -1574,6 +1635,19 @@ Examples:
             args.base_backoff,
             args.max_jitter,
         )
+
+    # NAT rules reference interfaces, address objects and port objects, so
+    # they go right after the access rules and before everything they use.
+    if args.delete_all or args.delete_nat_rules:
+        for nat_kind in ("object", "manual"):
+            record_phase(FTDBulkDelete._NAT_KINDS[nat_kind][2], client.delete_all_nat_rules,
+                nat_kind,
+                args.dry_run,
+                args.workers,
+                args.max_attempts,
+                args.base_backoff,
+                args.max_jitter,
+            )
 
     if args.delete_all or args.delete_routes:
         record_phase("Static Routes", client.delete_all_static_routes, args.dry_run, args.workers, args.max_attempts, args.base_backoff, args.max_jitter)
@@ -1751,6 +1825,7 @@ Examples:
                 "delete_security_zones": args.delete_security_zones,
                 "delete_routes": args.delete_routes,
                 "delete_rules": args.delete_rules,
+                "delete_nat_rules": args.delete_nat_rules,
                 "delete_subinterfaces": args.delete_subinterfaces,
                 "delete_etherchannels": args.delete_etherchannels,
                 "delete_bridge_groups": args.delete_bridge_groups,

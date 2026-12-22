@@ -65,7 +65,8 @@ def _labels(target):
 # ---------------------------------------------------------------------------
 def test_ftd_list_is_the_ftd_cleanups_delete_types():
     assert _labels(FTD) == [
-        "Access Rules", "Static Routes", "Subinterfaces", "EtherChannels",
+        "Access Rules", "NAT Rules", "Static Routes", "Subinterfaces",
+        "EtherChannels",
         "Security Zones", "Bridge Groups", "Service Groups", "Service Objects",
         "Address Groups", "Address Objects", "SNMP Hosts & Users",
         "Physical Interfaces (reset)",

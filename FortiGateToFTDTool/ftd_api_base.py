@@ -33,6 +33,8 @@ _FDM_ENDPOINTS = [
     ("/object/udpports", "UDP Port Objects"),
     ("/object/portgroups", "Port Groups"),
     ("/devices/default/routing/virtualrouters", "Virtual Routers"),
+    ("/policy/objectnatpolicies", "Object NAT Policies"),
+    ("/policy/manualnatpolicies", "Manual NAT Policies"),
     ("/policy/accesspolicies/default/accessrules", "Access Rules"),
 ]
 

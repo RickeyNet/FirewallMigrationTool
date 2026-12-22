@@ -621,6 +621,7 @@ python FortiGateToFTDTool/ftd_api_cleanup.py --host 192.168.1.1 -u admin --delet
 | `--delete-service-objects` / `--delete-service-groups` | Delete port objects / groups |
 | `--delete-security-zones` | Delete security zones |
 | `--delete-routes` / `--delete-rules` | Delete static routes / access rules |
+| `--delete-nat-rules` | Delete NAT rules (object NAT and manual NAT); included in `--delete-all` |
 | `--delete-snmp` | Delete SNMP hosts and users |
 | `--delete-subinterfaces` / `--delete-etherchannels` / `--delete-bridge-groups` | Delete those interface types |
 | `--reset-physical-interfaces` | Reset physical interfaces to defaults (cannot delete) |

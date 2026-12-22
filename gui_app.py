@@ -803,6 +803,7 @@ def _build_window_title(
 CLEANUP_DELETE_OPTIONS: Dict[str, List[Tuple[str, str, str]]] = {
     "Cisco FTD": [
         ("rules", "Access Rules", "--delete-rules"),
+        ("nat-rules", "NAT Rules", "--delete-nat-rules"),
         ("routes", "Static Routes", "--delete-routes"),
         ("subinterfaces", "Subinterfaces", "--delete-subinterfaces"),
         ("etherchannels", "EtherChannels", "--delete-etherchannels"),
