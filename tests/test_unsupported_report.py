@@ -160,6 +160,18 @@ def test_every_row_has_a_one_line_consequence():
         assert "\n" not in text
 
 
+def test_consequences_use_no_target_specific_wording():
+    """The report is shown for every target firewall, so no sentence may use
+    one vendor's terms (Cisco FTD calls addresses "network objects")."""
+    report = find_unsupported_sections(yaml.safe_load(FULL_CONFIG_YAML))
+    assert len(report) == len(EXPECTED_COUNTS)
+    for row in report:
+        text = row["consequence"].lower()
+        for term in ("network object", "network group", "ftd", "cisco",
+                     "pan-os", "palo alto"):
+            assert term not in text, (row["section"], term)
+
+
 def test_empty_config_reports_nothing():
     assert find_unsupported_sections({}) == []
 

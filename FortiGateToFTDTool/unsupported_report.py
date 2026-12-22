@@ -72,10 +72,10 @@ _SECTIONS: Tuple[Tuple[str, str, str], ...] = (
      "IPv6 policies are not converted; IPv6 traffic they allowed has no "
      "matching rule."),
     ("firewall_address6", "firewall address6",
-     "IPv6 addresses are not converted; no network objects are created "
+     "IPv6 addresses are not converted; no address objects are created "
      "for them."),
     ("firewall_addrgrp6", "firewall addrgrp6",
-     "IPv6 address groups are not converted; no network groups are created "
+     "IPv6 address groups are not converted; no address groups are created "
      "for them."),
 )
 
