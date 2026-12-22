@@ -288,6 +288,252 @@ SUPPORTED_PAIRS_TEXT = _profile_text(
 
 APP_TITLE_OVERRIDE = _profile_text("app_title")
 
+# ---------------------------------------------------------------------------
+# Conversion directions and their Help tab text
+# ---------------------------------------------------------------------------
+# Every source -> target pair the tool can convert, in the order Help lists
+# them. A build profile narrows the list through its source/target platforms.
+CONVERSION_DIRECTIONS: Tuple[Tuple[str, str], ...] = (
+    ("FortiGate", "Cisco FTD"),
+    ("FortiGate", "Palo Alto PAN-OS"),
+    ("Cisco ASA", "Palo Alto PAN-OS"),
+    ("Palo Alto", "FortiGate"),
+    ("Cisco FTD", "FortiGate"),
+)
+
+# One line per direction for the Help overview: what goes in, what comes out.
+HELP_DIRECTION_SUMMARIES = {
+    ("FortiGate", "Cisco FTD"):
+        "FortiGate YAML backup in; JSON files out, pushed by the Import tab "
+        "over the FDM REST API.",
+    ("FortiGate", "Palo Alto PAN-OS"):
+        "FortiGate YAML backup in; JSON files out, pushed by the Import tab "
+        "over the PAN-OS XML API.",
+    ("Cisco ASA", "Palo Alto PAN-OS"):
+        "ASA text config in; JSON files out, pushed by the Import tab over "
+        "the PAN-OS XML API.",
+    ("Palo Alto", "FortiGate"):
+        "PAN-OS XML config in; one FortiGate CLI .conf file out, pasted into "
+        "the FortiGate CLI.",
+    ("Cisco FTD", "FortiGate"):
+        "live FDM API or a JSON config file in; one FortiGate CLI .conf "
+        "file out.",
+}
+
+# Help text for the two FortiGate-target directions: (heading, [(sub-heading,
+# [bullet, ...]), ...]). Written from PaloAltoToFortiGateTool/fg_converter.py
+# and CiscoFTDToFortiGateTool/fg_ftd_converter.py (and the modules they call).
+HELP_DIRECTION_DETAILS = {
+    ("Palo Alto", "FortiGate"): [
+        ("Input needed", [
+            "A PAN-OS configuration exported as XML (the running config). "
+            "Browse to it in the Palo Alto Config (XML) field. No connection "
+            "to either firewall is made.",
+            "Objects and rules are read from vsys1 (the first vsys if there "
+            "is no vsys1), plus shared address and service objects and "
+            "groups; a vsys object replaces a shared one of the same name.",
+            "Target Model and the HA Port field are not used.",
+        ]),
+        ("What is converted", [
+            "Address objects: IP/netmask, IP range and FQDN.",
+            "Address groups (static), nested groups included.",
+            "Service objects: TCP and UDP, with port lists, ranges and "
+            "source ports. A NAME_TCP / NAME_UDP pair is also offered as one "
+            "combined TCP+UDP service.",
+            "Service groups.",
+            "Security rules, in order, as firewall policies: zones become "
+            "the source and destination interfaces, allow becomes accept, "
+            "every other action becomes deny, and disabled rules stay "
+            "disabled. Service application-default becomes ALL.",
+            "Zones, with their member interfaces.",
+            "VLAN subinterfaces and loopback interfaces, with primary and "
+            "secondary IPs.",
+            "IPv4 static routes from every virtual router (destination, "
+            "next-hop IP, interface, metric as distance).",
+        ]),
+        ("What is not converted", [
+            "Physical interfaces are written as commented # MANUAL: blocks, "
+            "because FortiGate ports cannot be created. Apply each block to "
+            "the matching FortiGate port yourself, and fix the parent "
+            "interface of each VLAN to match.",
+            "Aggregate-ethernet, VLAN (SVI) and tunnel interfaces are "
+            "skipped and listed in the console.",
+            "Dynamic (tag-based) address groups, address objects of any "
+            "other type, and services that are not TCP or UDP are skipped.",
+            "App-ID: FortiGate policies cannot match applications. A rule "
+            "that names applications and a specific service is converted "
+            "with the application limit dropped (noted in its comment); "
+            "with service any or application-default it is written "
+            "disabled for you to review.",
+            "A rule whose addresses or services were all skipped is written "
+            "disabled, never widened to all / ALL.",
+            "NAT rules, security profiles, schedules, users, and anything "
+            "not listed above are not read. Every policy gets the schedule "
+            "always.",
+            "Routes with no destination, or with neither a next hop nor an "
+            "interface, are skipped.",
+        ]),
+        ("Applying the output", [
+            "The result is one {base}.conf file. Paste it into the "
+            "FortiGate CLI: it has no #config-version= header, so System "
+            "\u2192 Configuration \u2192 Restore will not accept it.",
+            "Names longer than FortiGate allows (15 characters for "
+            "interfaces, 35 for policies) are shortened; references follow "
+            "the new names.",
+        ]),
+    ],
+    ("Cisco FTD", "FortiGate"): [
+        ("Input needed", [
+            "Live API: the FTD's Host / IP, the FTD username (the field "
+            "labelled FTD Username; blank means admin) and the password you "
+            "are asked for when the conversion starts. The device is only "
+            "read, over the FDM REST API, and its certificate is not "
+            "verified.",
+            "File mode: tick Use JSON config file and browse to a JSON file "
+            "holding the same sections (see Input Field by Source above). "
+            "No connection is made.",
+            "Target Model is not used.",
+        ]),
+        ("What is converted", [
+            "Physical interfaces, EtherChannels (as aggregate interfaces "
+            "with their members) and VLAN subinterfaces: IP and mask or "
+            "DHCP, logical name as the alias, and shut-down state.",
+            "Security zones, with the interfaces assigned to them.",
+            "Network objects: host, network, range and FQDN.",
+            "Network groups, nested groups included. Addresses typed "
+            "straight into a group or rule become their own address "
+            "objects.",
+            "TCP, UDP, ICMPv4 and ICMPv6 port objects. A NAME_TCP / "
+            "NAME_UDP pair on the same port is merged into one service.",
+            "Port groups, as service groups.",
+            "Access rules, in order, as firewall policies: PERMIT and TRUST "
+            "become accept, anything else deny; zones, networks, "
+            "destination ports, logging and the enabled state are kept. A "
+            "rule with no zones uses any.",
+            "Static routes (destination, gateway, interface, metric as "
+            "distance).",
+        ]),
+        ("What is not converted", [
+            "Source ports on a rule are ignored, with a warning in the "
+            "console; the policy matches on destination ports only.",
+            "A rule whose source addresses, destination addresses or "
+            "services could not be resolved is written disabled with a "
+            "MIGRATION-REVIEW comment, never widened to all / ALL.",
+            "Network objects of another type, ranges without a start and "
+            "end, ICMP objects of an unknown type, and groups left with no "
+            "members are skipped and listed in the console.",
+            "Routes whose gateway or network object cannot be resolved are "
+            "skipped.",
+            "NAT, bridge groups, VPN, users, application / URL / intrusion "
+            "settings on a rule, and anything not listed above are not "
+            "read. Every policy gets the schedule always.",
+            "Interfaces are named after their FTD logical name (or the "
+            "hardware name, Ethernet1/1 becoming Ethernet1_1, when there is "
+            "none). Match them to the real FortiGate ports before applying.",
+        ]),
+        ("Applying the output", [
+            "The result is one {base}.conf file. Its header describes two "
+            "ways to apply it: paste the blocks into the FortiGate CLI, or "
+            "System \u2192 Configuration \u2192 Restore.",
+        ]),
+    ],
+}
+
+
+def help_directions(
+    sources: Optional[List[str]] = None,
+    targets: Optional[List[str]] = None,
+) -> List[Tuple[str, str]]:
+    """Return the conversion directions this build includes, in Help order.
+
+    Defaults to the running build profile's source and target platforms, so
+    a restricted build only gets help for the pairs it ships.
+    """
+    sources = SOURCE_PLATFORM_LIST if sources is None else sources
+    targets = PLATFORM_LIST if targets is None else targets
+    return [
+        (s, t) for s, t in CONVERSION_DIRECTIONS if s in sources and t in targets
+    ]
+
+
+def help_direction_title(source: str, target: str) -> str:
+    return f"{source} \u2192 {target}"
+
+
+def help_overview_segments(
+    directions: List[Tuple[str, str]],
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """Styled (text, tags) pieces for the Help overview's list of pairs."""
+    segments: List[Tuple[str, Tuple[str, ...]]] = []
+    for source, target in directions:
+        segments.append(("\u2022  ", ("bullet",)))
+        segments.append((help_direction_title(source, target), ("bold",)))
+        summary = HELP_DIRECTION_SUMMARIES.get((source, target), "")
+        segments.append(
+            (f": {summary}\n" if summary else "\n", ("bullet",))
+        )
+    return segments
+
+
+def help_direction_segments(
+    directions: List[Tuple[str, str]],
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """Styled (text, tags) pieces for the per-direction Help sections."""
+    segments: List[Tuple[str, Tuple[str, ...]]] = []
+    for direction in directions:
+        details = HELP_DIRECTION_DETAILS.get(direction)
+        if not details:
+            continue
+        segments.append((help_direction_title(*direction) + "\n", ("h2",)))
+        for heading, bullets in details:
+            segments.append((heading + "\n", ("bold",)))
+            for bullet in bullets:
+                segments.append((f"\u2022  {bullet}\n", ("bullet",)))
+            segments.append(("\n", ()))
+    return segments
+
+
+def help_shared_field_segments(
+    directions: List[Tuple[str, str]],
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """Help text for the Convert field that is the HA port or FTD username.
+
+    One entry field serves both: its label reads "HA Port (optional):" with
+    an FTD target and "FTD Username:" with an FTD source.
+    """
+    ha = any(t == "Cisco FTD" for _s, t in directions)
+    user = any(s == "Cisco FTD" for s, _t in directions)
+    b = ("bullet",)
+    out: List[Tuple[str, Tuple[str, ...]]] = []
+    if ha and user:
+        out.append(("\u2022  HA Port (optional) / FTD Username: ", b))
+        out.append(("One field with two jobs; its label follows the pair "
+                    "you picked. With Cisco FTD as the ", b))
+        out.append(("target", ("italic",)))
+        out.append((" it is the optional HA port (e.g. ", b))
+        out.append(("Ethernet1/X", ("code",)))
+        out.append(("), kept free for high availability. With Cisco FTD as "
+                    "the ", b))
+        out.append(("source", ("italic",)))
+        out.append((" it is relabelled FTD Username and holds the account "
+                    "used to read the FTD over the live API (blank means ", b))
+        out.append(("admin", ("code",)))
+        out.append(("); it is not used in JSON file mode. For every other "
+                    "pair the field is disabled.\n", b))
+    elif user:
+        out.append(("\u2022  FTD Username: ", b))
+        out.append(("The account used to read the FTD over the live API "
+                    "(blank means ", b))
+        out.append(("admin", ("code",)))
+        out.append(("). Not used in JSON file mode.\n", b))
+    elif ha:
+        out.append(("\u2022  HA Port (optional): ", b))
+        out.append(("With Cisco FTD as the target, the port(s) kept free for "
+                    "high availability (e.g. ", b))
+        out.append(("Ethernet1/X", ("code",)))
+        out.append(("). Disabled for other targets.\n", b))
+    return out
+
 # Known auto-generated defaults for the "Output Base Name" field. When the field
 # holds any of these, platform changes may overwrite it; when the user has typed
 # a custom value, it is preserved.
@@ -3641,46 +3887,30 @@ class App(tk.Tk):
         put("This tool converts firewall configurations between vendors. Pick a "
             "source platform and a supported target platform, run a Convert pass "
             "to produce vendor-ready output, then either Import via API "
-            "(FTD / PAN-OS) or restore the generated CLI file (FortiGate). Each "
+            "(FTD / PAN-OS) or apply the generated CLI file (FortiGate). Each "
             "phase has its own tab.\n\n")
 
+        directions = help_directions()
+        help_sources = {s for s, _t in directions}
+        help_targets = {t for _s, t in directions}
+        fg_target = "FortiGate" in help_targets
+
         put("Supported Source \u2192 Target Pairs\n", "h2")
-        put("\u2022  ", "bullet")
-        put("FortiGate", "bold")
-        put(" (YAML) \u2192 ", "bullet")
-        put("Cisco FTD", "bold")
-        put(" (FDM REST API)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("FortiGate", "bold")
-        put(" (YAML) \u2192 ", "bullet")
-        put("Palo Alto PAN-OS", "bold")
-        put(" (XML API)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco ASA", "bold")
-        put(" (text) \u2192 ", "bullet")
-        put("Palo Alto PAN-OS", "bold")
-        put(" (XML API)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Palo Alto", "bold")
-        put(" (XML export) \u2192 ", "bullet")
-        put("FortiGate", "bold")
-        put(" (CLI .conf, restored on the device)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco FTD", "bold")
-        put(" (live FDM API or exported JSON) \u2192 ", "bullet")
-        put("FortiGate", "bold")
-        put(" (CLI .conf)\n\n", "bullet")
-        put("Note: ", "warning")
-        if self._cleanup_enabled:
-            put("When the target is FortiGate, the Import and Cleanup tabs are "
-                "disabled - FortiGate output is a CLI .conf file you restore "
-                "from the FortiGate GUI (System \u2192 Configuration \u2192 Restore).\n\n",
-                "italic")
-        else:
-            put("When the target is FortiGate, the Import tab is "
-                "disabled - FortiGate output is a CLI .conf file you restore "
-                "from the FortiGate GUI (System \u2192 Configuration \u2192 Restore).\n\n",
-                "italic")
+        for _text, _tags in help_overview_segments(directions):
+            put(_text, *_tags)
+        put("\n")
+        if fg_target:
+            put("Note: ", "warning")
+            if self._cleanup_enabled:
+                put("When the target is FortiGate, the Import and Cleanup tabs are "
+                    "disabled - FortiGate output is a CLI .conf file you apply on "
+                    "the FortiGate yourself (see the direction's section under Tab 1).\n\n",
+                    "italic")
+            else:
+                put("When the target is FortiGate, the Import tab is "
+                    "disabled - FortiGate output is a CLI .conf file you apply on "
+                    "the FortiGate yourself (see the direction's section under Tab 1).\n\n",
+                    "italic")
 
         # ----- Getting Started -----
         put("Getting Started\n", "h1")
@@ -3701,7 +3931,8 @@ class App(tk.Tk):
         put("use the Import tab to push via API.\n", "bullet")
         put("\u2022  ", "bullet")
         put("FortiGate target: ", "bold")
-        put("upload the generated .conf via the FortiGate GUI's Restore feature. "
+        put("apply the generated .conf on the FortiGate yourself (CLI paste, "
+            "or Restore where the direction's section says it works). "
             "No Import tab is used.\n\n", "bullet")
 
         put("Step 4: Verify\n", "h2")
@@ -3732,44 +3963,50 @@ class App(tk.Tk):
 
         put("Input Field by Source\n", "h2")
         put("The Convert tab's input field changes based on the selected source:\n\n")
-        put("\u2022  ", "bullet")
-        put("FortiGate: ", "bold")
-        put("FortiGate Config (YAML) - path to a FortiGate config exported as YAML.\n",
-            "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco ASA: ", "bold")
-        put("Cisco ASA Config (Text) - plain-text ASA config (.txt, .cfg, .conf).\n",
-            "bullet")
-        put("\u2022  ", "bullet")
-        put("Palo Alto: ", "bold")
-        put("Palo Alto Config (XML) - a PAN-OS configuration export "
-            "(running-config XML).\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco FTD: ", "bold")
-        put("two modes - ", "bullet")
-        put("live API", "italic")
-        put(" (enter FTD Host / IP plus FTD username, then a password prompt) "
-            "or ", "bullet")
-        put("file mode", "italic")
-        put(" (check the toggle; the field becomes Cisco FTD Config (JSON) - "
-            "browse to an exported FTD config JSON).\n\n", "bullet")
+        if "FortiGate" in help_sources:
+            put("\u2022  ", "bullet")
+            put("FortiGate: ", "bold")
+            put("FortiGate Config (YAML) - path to a FortiGate config exported as YAML.\n",
+                "bullet")
+        if "Cisco ASA" in help_sources:
+            put("\u2022  ", "bullet")
+            put("Cisco ASA: ", "bold")
+            put("Cisco ASA Config (Text) - plain-text ASA config (.txt, .cfg, .conf).\n",
+                "bullet")
+        if "Palo Alto" in help_sources:
+            put("\u2022  ", "bullet")
+            put("Palo Alto: ", "bold")
+            put("Palo Alto Config (XML) - a PAN-OS configuration export "
+                "(running-config XML).\n", "bullet")
+        if "Cisco FTD" in help_sources:
+            put("\u2022  ", "bullet")
+            put("Cisco FTD: ", "bold")
+            put("two modes - ", "bullet")
+            put("live API", "italic")
+            put(" (enter FTD Host / IP plus FTD username, then a password prompt) "
+                "or ", "bullet")
+            put("file mode", "italic")
+            put(" (check the toggle; the field becomes Cisco FTD Config (JSON) - "
+                "browse to an exported FTD config JSON).\n", "bullet")
+        put("\n")
 
-        put("Where the FTD JSON file comes from: ", "bold")
-        put("FDM has no button that exports it. Connect once with the reader "
-            "in ", "")
-        put("CiscoFTDToFortiGateTool/ftd_reader.py", "code")
-        put(" and save what ", "")
-        put("FTDReader.read_all()", "code")
-        put(" returns with ", "")
-        put("json.dump", "code")
-        put(", or collect the sections from the FDM REST API yourself. The "
-            "file must be one JSON object whose keys are the section names, "
-            "each holding a list of objects or FDM's own ", "")
-        put('{"items": [...]}', "code")
-        put(" page: ", "")
-        put(", ".join(FTD_FILE_SECTIONS), "code")
-        put(". A missing section is read as empty and that part of the "
-            "conversion is skipped.\n\n", "")
+        if "Cisco FTD" in help_sources:
+            put("Where the FTD JSON file comes from: ", "bold")
+            put("FDM has no button that exports it. Connect once with the reader "
+                "in ", "")
+            put("CiscoFTDToFortiGateTool/ftd_reader.py", "code")
+            put(" and save what ", "")
+            put("FTDReader.read_all()", "code")
+            put(" returns with ", "")
+            put("json.dump", "code")
+            put(", or collect the sections from the FDM REST API yourself. The "
+                "file must be one JSON object whose keys are the section names, "
+                "each holding a list of objects or FDM's own ", "")
+            put('{"items": [...]}', "code")
+            put(" page: ", "")
+            put(", ".join(FTD_FILE_SECTIONS), "code")
+            put(". A missing section is read as empty and that part of the "
+                "conversion is skipped.\n\n", "")
 
         put("Other Convert Fields\n", "h2")
         put("\u2022  Output Directory: ", "bullet")
@@ -3787,14 +4024,8 @@ class App(tk.Tk):
         put("Hardware model for the target appliance - controls interface "
             "port mapping and port count. Not applicable when the target is "
             "FortiGate.\n", "bullet")
-        put("\u2022  HA Port / FTD Username: ", "bullet")
-        put("This field is repurposed by source/target. With FTD as ", "bullet")
-        put("target", "italic")
-        put(" it is the optional HA port (e.g. ", "bullet")
-        put("Ethernet1/X", "code")
-        put("). With FTD as ", "bullet")
-        put("source", "italic")
-        put(" (live API mode) it is the FTD username. Disabled otherwise.\n", "bullet")
+        for _text, _tags in help_shared_field_segments(directions):
+            put(_text, *_tags)
         put("\u2022  Pretty-print JSON output: ", "bullet")
         put("Formats JSON with indentation. Enabled by default.\n\n", "bullet")
 
@@ -3810,8 +4041,8 @@ class App(tk.Tk):
         put("FortiGate target: ", "bold")
         put("a single ", "bullet")
         put("{base}.conf", "code")
-        put(" CLI file you restore from the FortiGate GUI (System \u2192 "
-            "Configuration \u2192 Restore).\n\n", "bullet")
+        put(" CLI file you apply on the FortiGate yourself - how depends on "
+            "the direction, see its section below.\n\n", "bullet")
 
         put("Automatic VLAN Conflict Resolution (FortiGate \u2192 FTD)\n", "h2")
         put("FortiGate allows VLAN interfaces on different parents to share a "
@@ -3908,6 +4139,11 @@ class App(tk.Tk):
             "already belong to a port channel or virtual switch (only the parent "
             "is shown) and the dedicated management and HA ports.\n\n", "italic")
 
+        # Per-direction sections (input, what is and is not converted) for
+        # the directions this build includes.
+        for _text, _tags in help_direction_segments(directions):
+            put(_text, *_tags)
+
         put("How to Run\n", "h2")
         put("1.  Pick Source and Target in the toolbar.\n", "bullet")
         put("2.  Provide the input (browse to a file, or for FTD live mode "
@@ -3925,7 +4161,7 @@ class App(tk.Tk):
         put("Pushes the converted JSON files to a Cisco FTD or Palo Alto PAN-OS "
             "appliance via its management API. ", "")
         put("Disabled when the target is FortiGate", "warning")
-        put(" - use the FortiGate GUI's Restore feature instead.\n\n", "")
+        put(" - apply the generated .conf on the FortiGate instead.\n\n", "")
 
         put("Connection Fields\n", "h2")
         put("\u2022  Host / IP: ", "bullet")

@@ -308,7 +308,12 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     exports) appropriately, or hide/disable the tab for unsupported targets.
   - Priority: Medium - unknown impact until audited.
 
-- [ ] Update Help tab to reflect FTD-username repurposing and new source/target pairs
+- [x] Update Help tab to reflect FTD-username repurposing and new source/target pairs
+  - Done: The Convert field is described as "HA Port (optional) / FTD Username" with both
+    jobs. Help gained a Palo Alto → FortiGate and a Cisco FTD → FortiGate section (input
+    needed, what is and is not converted, how to apply the output), and its list of pairs,
+    input fields and sections follow the build profile (`help_directions()`).
+    Tests: `tests/test_gui_help_directions.py`.
   - Scope: Help text at `gui_app.py:1391-1394` describes "HA Port (optional):" as
     "FTD only" for HA purposes. With the v1.6.1 label fix, that field also serves as
     FTD username when Cisco FTD is the source. Also expand the Help content to cover
