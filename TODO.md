@@ -321,7 +321,11 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
   - Benefit: Fewer bespoke strings, consistent formatting, one place to change wording.
   - Priority: Low.
 
-- [ ] Tooltip / helper text for the "Use JSON config file instead of live FDM API" toggle
+- [x] Tooltip / helper text for the "Use JSON config file instead of live FDM API" toggle
+  - Done: A dim one-line hint (`FTD_FILE_HINT`) sits under the checkbox and is
+    shown and hidden with it. The Help tab's Convert section gained a matching
+    paragraph listing the section keys `ftd_file_reader.py` reads.
+    Tests: `tests/test_gui_ftd_file_hint.py`.
   - Scope: Checkbox has no context for where a user would obtain the JSON export.
     Add a short hint line ("Exported via `curl` from FDM `/api/fdm/v6/object` …" or
     a pointer to docs).

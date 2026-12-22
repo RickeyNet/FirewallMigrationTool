@@ -298,6 +298,21 @@ DEFAULT_DIR = APP_DIR
 # Convert tab input-field label for each source platform. File inputs follow
 # one pattern, "<Source> Config (<format>):". A Cisco FTD source read over the
 # live API takes a host instead of a file, so it keeps its own wording.
+# Top-level keys the Cisco FTD JSON config file may hold - the same list as
+# _SECTIONS in CiscoFTDToFortiGateTool/ftd_file_reader.py (a test keeps the
+# two in step). Each holds a list, or an FDM page {"items": [...]}.
+FTD_FILE_SECTIONS = (
+    "network_objects", "network_groups", "tcp_ports", "udp_ports",
+    "icmpv4_ports", "icmpv6_ports", "port_groups", "interfaces",
+    "etherchannel_interfaces", "security_zones", "static_routes",
+    "access_rules",
+)
+# One dim line under the "Use JSON config file" checkbox on the Convert tab.
+FTD_FILE_HINT = (
+    "One JSON object keyed by section (network_objects, access_rules, …), "
+    "saved from FTDReader.read_all() - see Help"
+)
+
 FTD_API_INPUT = "Cisco FTD (live API)"
 CONVERT_INPUT_LABELS = {
     "FortiGate": "FortiGate Config (YAML):",
@@ -1411,6 +1426,7 @@ class App(tk.Tk):
             # _on_platform_change().
             self.conv_ftd_file_var.set(False)
             self.conv_ftd_file_check.grid_remove()
+            self.conv_ftd_file_hint.grid_remove()
 
         if source == "Cisco ASA":
             # When source is ASA, target must be Palo Alto PAN-OS
@@ -1430,6 +1446,7 @@ class App(tk.Tk):
             self._on_platform_change()
             self.conv_ftd_file_var.set(False)
             self.conv_ftd_file_check.grid()  # show the mode toggle
+            self.conv_ftd_file_hint.grid()   # ...and where its JSON comes from
             self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.DISABLED)
@@ -1828,11 +1845,18 @@ class App(tk.Tk):
         self.conv_ftd_file_check.grid(row=14, column=1, sticky=tk.W, padx=4, pady=3)
         self.conv_ftd_file_check.grid_remove()  # hidden until FTD source is selected
 
-        # Row 15: Pretty-print
+        # Row 15: where that JSON comes from (shown and hidden with the toggle)
+        self.conv_ftd_file_hint = ttk.Label(
+            opts, text=FTD_FILE_HINT, foreground=_FG_DIM,
+        )
+        self.conv_ftd_file_hint.grid(row=15, column=1, sticky=tk.W, padx=4)
+        self.conv_ftd_file_hint.grid_remove()
+
+        # Row 16: Pretty-print
         self.conv_pretty_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             opts, text="Pretty-print JSON output", variable=self.conv_pretty_var,
-        ).grid(row=15, column=1, sticky=tk.W, padx=4, pady=3)
+        ).grid(row=16, column=1, sticky=tk.W, padx=4, pady=3)
 
         opts.columnconfigure(1, weight=1)
 
@@ -3729,6 +3753,23 @@ class App(tk.Tk):
         put("file mode", "italic")
         put(" (check the toggle; the field becomes Cisco FTD Config (JSON) - "
             "browse to an exported FTD config JSON).\n\n", "bullet")
+
+        put("Where the FTD JSON file comes from: ", "bold")
+        put("FDM has no button that exports it. Connect once with the reader "
+            "in ", "")
+        put("CiscoFTDToFortiGateTool/ftd_reader.py", "code")
+        put(" and save what ", "")
+        put("FTDReader.read_all()", "code")
+        put(" returns with ", "")
+        put("json.dump", "code")
+        put(", or collect the sections from the FDM REST API yourself. The "
+            "file must be one JSON object whose keys are the section names, "
+            "each holding a list of objects or FDM's own ", "")
+        put('{"items": [...]}', "code")
+        put(" page: ", "")
+        put(", ".join(FTD_FILE_SECTIONS), "code")
+        put(". A missing section is read as empty and that part of the "
+            "conversion is skipped.\n\n", "")
 
         put("Other Convert Fields\n", "h2")
         put("\u2022  Output Directory: ", "bullet")
