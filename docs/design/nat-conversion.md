@@ -40,6 +40,20 @@ the per-policy `nat` flag, so the converter must **not** create source NAT rules
 from policies; VIPs are still converted (FortiOS applies them as destination NAT
 in both modes).
 
+**How central NAT is detected.** Central NAT counts as on when
+`firewall_central-snat-map` holds at least one entry. That is the only signal
+the converter depends on. `config system settings` → `set central-nat enable`
+would be the direct signal, but no existing code reads a `system_settings` key
+and the repository holds no real parsed configuration that shows the key or its
+shape, so it is unconfirmed. It is therefore read only as an optional extra
+"on" signal and never as proof that central NAT is off: a missing, empty or
+unexpectedly shaped `system_settings` changes nothing. Read it as tolerantly as
+`special_interface_names` in `common.py` reads `system_ha` (a plain mapping, a
+list holding the mapping, or a list of single-key wrappers). The case the
+fallback misses, central NAT on with an empty `central-snat-map`, creates no
+wrong rules in practice: in that mode FortiOS removes the per-policy `nat`
+setting, so the policies carry no `nat enable` to convert.
+
 ## 2. Input: the parsed FortiGate YAML
 
 Keys follow the convention documented at the top of `unsupported_report.py`
@@ -52,8 +66,8 @@ Keys follow the convention documented at the top of `unsupported_report.py`
 | `firewall_vipgrp` | `member`, `interface` |
 | `firewall_ippool` | `type`, `startip`, `endip`, `source-startip`, `source-endip`, `comments` |
 | `firewall_policy` | `status`, `action`, `srcintf`, `dstintf`, `srcaddr`, `dstaddr`, `service`, `nat`, `ippool`, `poolname`, `fixedport`, `name` |
-| `firewall_central-snat-map` | presence only (turns policy source NAT off) |
-| `system_settings` | `central-nat` (if the section is present) |
+| `firewall_central-snat-map` | presence of at least one entry: the central NAT signal (turns policy source NAT off) |
+| `system_settings` (unconfirmed key, optional) | `central-nat`; `enable` also turns policy source NAT off, anything else is ignored (section 1) |
 | `system_interface` | `ip` of the VIP's `extintf`, to recognise "VIP on the interface address" |
 
 Field values are normalised the way `PolicyConverter._normalize_to_list` already
@@ -688,9 +702,17 @@ they do not exist yet. Jobs are in dependency order.
 
 3. **Source NAT intents.** Emit `interface_pat` and `pool_snat` from policies;
    merge identical ones; honour `status`, `action` and central NAT.
+   Central NAT is detected from `firewall_central-snat-map` entries (section 1).
+   Before relying on `system_settings` at all, check the key and its shape
+   against a real parsed FortiGate configuration; if none is at hand, keep it as
+   the optional extra signal section 1 describes, or leave it out. Its absence
+   or an unknown shape must never raise and never count as "central NAT off"
+   by itself.
    Files: `FortiGateToFTDTool/nat_intent.py`, `tests/test_nat_intent.py`.
    Finish line: three policies (plain NAT, pool NAT, disabled NAT) yield two
-   intents; adding a `firewall_central-snat-map` entry yields none.
+   intents; adding a `firewall_central-snat-map` entry yields none; the same
+   three policies with no `system_settings` key, with `system_settings` as a
+   string, and with `central-nat: disable` still yield two.
 
 4. **Report lists.** Produce `unmapped` / `approximated` / `needs_review` for
    every "both" row of section 7; expand small port ranges.
