@@ -233,3 +233,75 @@ def test_empty_yaml_returns_error(tmp_path):
     empty.write_text("", encoding="utf-8")
     rc = fortigate_converter.main([str(empty), "-o", str(tmp_path / "x")])
     assert rc == 1
+
+
+# ---------------------------------------------------------------------------
+# NOT CONVERTED report (unsupported sections)
+# ---------------------------------------------------------------------------
+
+UNSUPPORTED_YAML = """\
+firewall_vip:
+  - WEB_VIP:
+      extip: 203.0.113.10
+      mappedip: 192.168.1.10
+  - MAIL_VIP:
+      extip: 203.0.113.11
+      mappedip: 192.168.1.11
+vpn_ipsec_phase1-interface:
+  - TO_BRANCH:
+      interface: port1
+      remote-gw: 198.51.100.1
+"""
+
+
+def _run_main(tmp_path, capsys, yaml_text):
+    input_file = tmp_path / "fg.yaml"
+    input_file.write_text(yaml_text, encoding="utf-8")
+    base = tmp_path / "out"
+    rc = fortigate_converter.main([
+        str(input_file), "-o", str(base), "--target-model", "ftd-1010",
+    ])
+    return rc, capsys.readouterr().out, _load(base, "_summary.json")
+
+
+def test_not_converted_block_and_summary_for_vip_and_ipsec(tmp_path, capsys):
+    rc, out, summary = _run_main(tmp_path, capsys, FG_YAML + UNSUPPORTED_YAML)
+    assert rc == 0
+
+    by_section = {i["section"]: i for i in summary["not_converted"]}
+    assert set(by_section) == {"firewall vip", "vpn ipsec phase1-interface"}
+    assert by_section["firewall vip"]["count"] == 2
+    assert by_section["vpn ipsec phase1-interface"]["count"] == 1
+
+    assert out.count("NOT CONVERTED") == 1
+    block = out[out.index("NOT CONVERTED"):]
+    # The block comes after the normal completion output.
+    assert out.index("CONVERSION COMPLETE") < out.index("NOT CONVERTED")
+    assert "  - firewall vip: 2" in block
+    assert "  - vpn ipsec phase1-interface: 1" in block
+    for item in summary["not_converted"]:
+        assert item["consequence"]
+        assert item["consequence"] in block
+    # The rest of the summary is unchanged by the new key.
+    assert summary["conversion_summary"]["access_rules"]["total"] == 1
+
+
+def test_no_not_converted_block_when_nothing_unsupported(tmp_path, capsys):
+    rc, out, summary = _run_main(tmp_path, capsys, FG_YAML)
+    assert rc == 0
+    assert summary["not_converted"] == []
+    assert "NOT CONVERTED" not in out
+    assert "unsupported" not in out.lower()
+
+
+def test_unsupported_check_failure_does_not_change_exit_code(
+        tmp_path, capsys, monkeypatch):
+    def boom(_config):
+        raise RuntimeError("bad section")
+
+    monkeypatch.setattr(fortigate_converter, "find_unsupported_sections", boom)
+    rc, out, summary = _run_main(tmp_path, capsys, FG_YAML + UNSUPPORTED_YAML)
+    assert rc == 0
+    assert summary["not_converted"] == []
+    assert "NOT CONVERTED" not in out
+    assert "[WARNING] Could not check for unsupported sections: bad section" in out
