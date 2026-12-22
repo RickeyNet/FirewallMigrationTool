@@ -152,6 +152,28 @@ before construction; `PAPolicyConverter._resolve_addresses` then resolves it. `P
 `PAPolicyConverter.convert`: a rule whose destination contains such a VIP gets
 that service in place of the policy's, and the swap is recorded in the NAT report.
 
+A vipgrp name cannot go through `address_name_map`: that map gives one name per
+name, and PAN-OS gets no address group for a vipgrp. The expansion is therefore
+done in `PAPolicyConverter._resolve_addresses`:
+
+- `PAPolicyConverter.set_split_services` gains an optional
+  `vip_group_members: Optional[Dict[str, List[str]]] = None` argument; `main`
+  passes `PANatConverter.get_vipgrp_members()` to it.
+- In `_resolve_addresses`, after the skipped-address check and **before** the
+  `address_name_map` / `address_group_name_map` lookups, a name found in
+  `vip_group_members` (raw name first, then sanitized, like the other lookups)
+  is replaced by its members' external object names, in member order, each
+  added once. Those names are already final, so they are not looked up again.
+- A vipgrp whose member list is empty (none of its VIPs was converted) is put in
+  the returned `filtered` list, exactly like a skipped address, so the rule gets
+  the existing "filtered reference" handling instead of a dangling name.
+- For the service override, `PAPolicyConverter.convert` treats a member VIP of a
+  vipgrp in the destination like that VIP named directly. It reads the group's
+  member VIP names from `firewall_vipgrp` `member` in its own `fg_config`
+  (sanitized), since `get_vipgrp_members` holds object names, not VIP names.
+
+Without the argument (`None`) `_resolve_addresses` behaves as it does today.
+
 ## 4. Objects each rule needs, and name reuse
 
 FortiGate VIPs and pools hold literal IPs and ports, not object names, so their
@@ -779,13 +801,22 @@ they do not exist yet. Jobs are in dependency order.
     NAT rules in the output list.
 
 19. **PAN-OS converter wiring.** Run `PANatConverter` before `PAPolicyConverter`,
-    merge mappings and objects, apply service overrides, write
+    merge mappings and objects, pass `get_vipgrp_members()` as the new
+    `vip_group_members` argument of `PAPolicyConverter.set_split_services` and
+    expand it in `_resolve_addresses` (section 3.2), apply service overrides, write
     `{base}_nat_rules.json` and `{base}_nat_report.json`, pass `converted` to
     `find_unsupported_sections`.
     Files: `FortiGateToPaloAltoTool/pa_converter.py`, `FortiGateToPaloAltoTool/pa_policy_converter.py`, `tests/test_pa_converter_not_converted.py`, `tests/test_pa_nat_converter.py`.
     Finish line: converting a VIP config writes both files; the security rule's
     destination is `<vip>_ext`; with `extport != mappedport` its service is the
-    generated one; NOT CONVERTED no longer lists `firewall vip`.
+    generated one; NOT CONVERTED no longer lists `firewall vip`. A policy whose
+    `dstaddr` is a vipgrp of two VIPs gets both `<vip>_ext` names as its
+    destination, in member order, and not the vipgrp name; a vipgrp listed next
+    to one of its own members does not repeat that name; a vipgrp with no
+    converted member lands in the filtered references; a member with
+    `extport != mappedport` swaps the rule's service as a direct VIP would; and
+    `set_split_services` called without `vip_group_members` resolves addresses
+    as before.
 
 20. **PAN-OS importer and cleanup.** `_build_nat_rule_xml`, the `import_all`
     step, `"nat_rule"` in `delete_order`.
