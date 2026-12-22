@@ -6,3 +6,10 @@
 # -W filters after the configured ones. So keep that one plugin from loading.
 # Harmless where pytest-asyncio is not installed.
 addopts = "-p no:asyncio"
+
+[tool.ruff]
+target-version = "py314"
+extend-exclude = ["build", "dist"]
+
+[tool.ruff.lint]
+select = ["E9", "F"]
