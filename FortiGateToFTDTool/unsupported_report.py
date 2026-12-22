@@ -77,6 +77,13 @@ _SECTIONS: Tuple[Tuple[str, str, str], ...] = (
      "for them."),
 )
 
+# Sections that are one settings block, not a table of named entries. Their
+# nested blocks (``config area``, ``config neighbor``) are part of the one
+# block, so the section counts as one however it is laid out.
+_SETTINGS_SECTIONS = frozenset(
+    {"vpn_ssl_settings", "router_ospf", "router_bgp", "router_rip"}
+)
+
 # Policy fields that attach a UTM (security) profile to a rule.
 _UTM_PROFILE_FIELDS: Tuple[str, ...] = (
     "av-profile",
@@ -139,7 +146,9 @@ def _count_entries(section: Any) -> int:
 
     A list is a table: each non-empty item is one entry. A mapping whose
     values are all mappings is a table keyed by name. Any other non-empty
-    mapping is a settings block and counts as one.
+    mapping is a settings block and counts as one. The caller caps the
+    sections in ``_SETTINGS_SECTIONS`` at one, since a settings block made
+    only of nested blocks looks the same as a table keyed by name.
     """
     if isinstance(section, list):
         return sum(1 for entry in section if entry)
@@ -194,7 +203,10 @@ def find_unsupported_sections(fg_config: Any) -> List[Dict[str, Any]]:
             )
 
     for key, section, consequence in _SECTIONS:
-        add(section, _count_entries(config.get(_normalize_key(key))), consequence)
+        count = _count_entries(config.get(_normalize_key(key)))
+        if key in _SETTINGS_SECTIONS:
+            count = min(count, 1)
+        add(section, count, consequence)
 
     policies = _policy_properties(config.get("firewall_policy"))
     utm_fields = [_normalize_key(f) for f in _UTM_PROFILE_FIELDS]

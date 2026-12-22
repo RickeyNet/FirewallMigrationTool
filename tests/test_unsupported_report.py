@@ -211,6 +211,33 @@ def test_name_keyed_table_counts_each_name():
     assert _counts(find_unsupported_sections(config)) == {"firewall vip": 2}
 
 
+def test_settings_block_of_only_nested_blocks_counts_as_one():
+    config = yaml.safe_load("""
+router_ospf:
+  area:
+    - 0.0.0.0: {}
+  ospf-interface:
+    - wan: {interface: wan1}
+  network:
+    - 1: {prefix: [10.0.0.0, 255.255.255.0]}
+router_bgp:
+  neighbor: {192.0.2.1: {remote-as: 65002}}
+  network: {1: {prefix: [10.0.0.0, 255.255.255.0]}}
+router_rip:
+  - network: {1: {prefix: [10.0.0.0, 255.255.255.0]}}
+  - interface: {wan1: {receive-version: 2}}
+vpn_ssl_settings:
+  authentication-rule: {1: {groups: [vpn-users]}}
+  tunnel-ip-pools: {pool1: {}}
+""")
+    assert _counts(find_unsupported_sections(config)) == {
+        "vpn ssl settings": 1,
+        "router ospf": 1,
+        "router bgp": 1,
+        "router rip": 1,
+    }
+
+
 def test_report_does_not_change_the_config():
     config = yaml.safe_load(FULL_CONFIG_YAML)
     before = json.dumps(config, sort_keys=True, default=str)
