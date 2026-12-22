@@ -37,7 +37,12 @@ if not "%~1"=="" (
 REM If a version was supplied on the command line, patch gui_app.py
 if defined APP_VERSION (
     echo [0/3] Temporarily setting version to %APP_VERSION% ...
-    powershell -Command "(Get-Content '%~dp0gui_app.py') -replace 'APP_VERSION = \"[^\"]*\"', 'APP_VERSION = \"%APP_VERSION%\"' | Set-Content '%~dp0gui_app.py'"
+    powershell -NoProfile -Command "$f = '%~dp0gui_app.py'; $q = [string][char]34; $t = [IO.File]::ReadAllText($f); $n = [regex]::Replace($t, '(?m)^APP_VERSION = \x22[^\x22]*\x22', ('APP_VERSION = ' + $q + '%APP_VERSION%' + $q)); if ($n -ceq $t -and '%APP_VERSION%' -cne '%ORIG_VERSION%') { exit 1 }; [IO.File]::WriteAllText($f, $n)"
+    if errorlevel 1 (
+        echo [ERROR] Could not set the version in gui_app.py. Build stopped.
+        pause
+        exit /b 1
+    )
     set "VERSION_PATCHED=1"
     echo       Done.
     echo.
@@ -218,6 +223,6 @@ REM Put back the APP_VERSION that gui_app.py had before this build patched it
 REM (mirrors the finally-block restore in build_profile.py).
 if defined VERSION_PATCHED if defined ORIG_VERSION (
     echo Restoring gui_app.py APP_VERSION to %ORIG_VERSION% ...
-    powershell -Command "(Get-Content '%~dp0gui_app.py') -replace 'APP_VERSION = \"[^\"]*\"', 'APP_VERSION = \"%ORIG_VERSION%\"' | Set-Content '%~dp0gui_app.py'"
+    powershell -NoProfile -Command "$f = '%~dp0gui_app.py'; $q = [string][char]34; $t = [IO.File]::ReadAllText($f); $n = [regex]::Replace($t, '(?m)^APP_VERSION = \x22[^\x22]*\x22', ('APP_VERSION = ' + $q + '%ORIG_VERSION%' + $q)); [IO.File]::WriteAllText($f, $n)"
 )
 goto :eof
