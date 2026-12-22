@@ -957,8 +957,11 @@ class FTDAPIClient(FTDBaseClient):
         and an "after auto NAT" container are expected; source NAT rules
         belong in the after-auto one so a host with a static NAT keeps its
         own address outbound. Until a device's API Explorer has been checked,
-        the after-auto container is recognised by "after" in its name, with
-        the last container listed as the fallback.
+        the after-auto container is recognised by "after" in its name. When
+        no name says "after", the choice is a guess (the last container whose
+        name does not say "before", else the last listed) and a warning names
+        the containers found and the one used, so the guess never passes
+        unseen. With -v the container used is always named.
 
         Args:
             kind: "object" or "manual"
@@ -984,8 +987,21 @@ class FTDAPIClient(FTDBaseClient):
                 _out(QUIET, "  Warning: the device has a single manual NAT container; "
                             "source NAT rules are evaluated before object NAT rules")
             else:
+                def label(c: Dict[str, Any]) -> str:
+                    return str(c.get("name") or c["id"])
+
                 after = [c for c in containers if "after" in str(c.get("name", "")).lower()]
-                chosen = after[0] if after else containers[-1]
+                if after:
+                    chosen = after[0]
+                    _out(VERBOSE, f"  Manual NAT container used for source NAT rules: {label(chosen)}")
+                else:
+                    not_before = [c for c in containers
+                                  if "before" not in str(c.get("name", "")).lower()]
+                    chosen = (not_before or containers)[-1]
+                    found = ", ".join(label(c) for c in containers)
+                    _out(QUIET, "  Warning: no manual NAT container is named as the \"after auto NAT\" "
+                                f"one (found: {found}). Source NAT rules go to \"{label(chosen)}\"; "
+                                "check on the device that they sit after the auto NAT rules")
 
         self._nat_container_ids[kind] = str(chosen["id"])
         return True, self._nat_container_ids[kind]

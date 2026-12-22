@@ -389,6 +389,11 @@ ordered by the device), then manual NAT (after auto). Source NAT rules from
 policies go into the **after-auto** manual container so a server with a static
 VIP keeps its own address outbound, as on the FortiGate. If the device exposes a
 single manual container, they go there and the importer prints one warning.
+The after-auto container is recognised by "after" in its name; this is still
+not confirmed on a device. When no name says "after", the importer guesses (the
+last container not named "before", else the last listed) and prints a warning,
+also with `-q`, that names the containers found and the one used. With `-v` it
+always names the container used.
 Within the container, rules keep `firewall_policy` order (posted in sequence
 without `at`).
 

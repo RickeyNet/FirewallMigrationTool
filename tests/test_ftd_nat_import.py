@@ -189,6 +189,59 @@ def test_manual_rule_goes_to_the_after_auto_container(tmp_path: Path) -> None:
     }
 
 
+def _manual_container(client: Any, containers: List[Dict[str, Any]]) -> Any:
+    client.session.lists[f"{BASE}/policy/manualnatpolicies"] = containers
+    return client.get_nat_container_id("manual")
+
+
+def test_after_auto_container_is_found_by_name_whatever_the_order(capsys: Any) -> None:
+    client = _client()
+    imp.set_verbosity(imp.QUIET)
+
+    assert _manual_container(client, [
+        {"id": "after-cont", "name": "NGFW-After-Auto-NAT-Policy"},
+        {"id": "before-cont", "name": "NGFW-Before-Auto-NAT-Policy"},
+    ]) == (True, "after-cont")
+    # A choice made by name is not a guess: no warning.
+    assert "Warning" not in capsys.readouterr().out
+
+
+def test_container_used_is_named_in_verbose_output(capsys: Any) -> None:
+    client = _client()
+    imp.set_verbosity(imp.VERBOSE)
+
+    assert client.get_nat_container_id("manual") == (True, "after-cont")
+    assert "source NAT rules: NGFW-After-Auto-NAT-Policy" in capsys.readouterr().out
+
+
+def test_guessed_container_is_reported_even_in_quiet_mode(capsys: Any) -> None:
+    client = _client()
+    imp.set_verbosity(imp.QUIET)
+
+    # No name says "after": the one not named "before" is used, wherever it is listed.
+    assert _manual_container(client, [
+        {"id": "late-cont", "name": "Section-2"},
+        {"id": "before-cont", "name": "NGFW-Before-Auto-NAT-Policy"},
+    ]) == (True, "late-cont")
+    out = capsys.readouterr().out
+    assert "Warning" in out
+    assert "found: Section-2, NGFW-Before-Auto-NAT-Policy" in out
+    assert 'Source NAT rules go to "Section-2"' in out
+
+    # The choice is cached: no second listing, no second warning.
+    assert client.get_nat_container_id("manual") == (True, "late-cont")
+    assert capsys.readouterr().out == ""
+
+
+def test_unnamed_containers_fall_back_to_the_last_listed(capsys: Any) -> None:
+    client = _client()
+
+    assert _manual_container(client, [{"id": "c1"}, {"id": "c2"}]) == (True, "c2")
+    out = capsys.readouterr().out
+    assert "found: c1, c2" in out
+    assert 'Source NAT rules go to "c2"' in out
+
+
 def test_single_file_import_picks_the_container_from_each_rules_type(tmp_path: Path) -> None:
     client = _client()
     filename = _write(tmp_path, "mixed.json", [STATIC_RULE, MANUAL_RULE])
