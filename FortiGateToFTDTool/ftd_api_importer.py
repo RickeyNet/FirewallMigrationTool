@@ -1372,7 +1372,7 @@ class FTDAPIClient(FTDBaseClient):
                 _out(NORMAL, f"              SwitchPortMode: {existing.get('switchPortMode')}")
                 _out(NORMAL, f"              Has VLAN config: {existing.get('vlanId') is not None}")
             
-            _out(NORMAL, f"\n      [INFO] {hardware_name} is in switchport mode, converting to routed mode...", end=" ")
+            _out(NORMAL, f"      [INFO] {hardware_name} is in switchport mode, converting to routed mode...", fresh_line=True, end=" ")
             
             convert_success, convert_msg = self._convert_switchport_to_routed(existing)
             if not convert_success:
@@ -1822,7 +1822,7 @@ class FTDAPIClient(FTDBaseClient):
                         if member_speed_type in {'DETECT_SFP', 'SFP_DETECT'}:
                             is_sfp_member = True
                 else:
-                    _out(NORMAL, f"    Warning: Could not resolve member {hardware_name}")
+                    _out(NORMAL, f"    Warning: Could not resolve member {hardware_name}", fresh_line=True)
             intf['memberInterfaces'] = resolved_members
 
             # Fail outright when members were requested but NONE resolved -
@@ -1946,7 +1946,7 @@ class FTDAPIClient(FTDBaseClient):
                         _out(NORMAL, f"\n      [DEBUG] Resolved member: {hardware_name} -> ID {existing.get('id')} (mode: {current_mode})")
                 else:
                     # Member interface not found - this is a problem
-                    _out(NORMAL, f"\n      [WARNING] Could not resolve member {hardware_name}")
+                    _out(NORMAL, f"      [WARNING] Could not resolve member {hardware_name}", fresh_line=True)
                     if self.debug:
                         _out(NORMAL, f"                Error: {existing}")
             

@@ -305,16 +305,20 @@ _verbosity = NORMAL
 _held_line_start = ""
 # True while the last text written left the cursor mid-line.
 _line_open = False
+# True while a hidden side note (fresh_line=True, end=" ") is waiting for the
+# hidden message that finishes it.
+_hidden_note_open = False
 # Serializes out() so worker threads cannot interleave its bookkeeping.
 _out_lock = threading.RLock()
 
 
 def set_verbosity(level: int) -> None:
     """Set the active verbosity (QUIET, NORMAL, VERBOSE or DEBUG)."""
-    global _verbosity, _held_line_start, _line_open
+    global _verbosity, _held_line_start, _line_open, _hidden_note_open
     _verbosity = level
     _held_line_start = ""
     _line_open = False
+    _hidden_note_open = False
 
 
 def get_verbosity() -> int:
@@ -327,23 +331,34 @@ def out(level: int, *args: Any, fresh_line: bool = False, **kwargs: Any) -> None
     Print a message if the active verbosity is at least ``level``.
 
     Takes the same arguments as print() after the level. ``fresh_line``
-    first ends a line left open by an earlier end=" " message, so detail
-    lines do not run into a progress line.
+    marks a side note (a warning or detail about the item in progress) that
+    goes on a line of its own: when shown, it first ends a line left open by
+    an earlier end=" " message, so it does not run into a progress line; when
+    hidden, it leaves a held-back line start alone, so a later failure
+    message still shows which item failed.
     """
-    global _held_line_start, _line_open
+    global _held_line_start, _line_open, _hidden_note_open
     end = kwargs.get("end", "\n")
     if end is None:
         end = "\n"
+    ends_line = end.endswith("\n")
     with _out_lock:
         if _verbosity >= level:
+            _hidden_note_open = False
             if _held_line_start:
                 print(_held_line_start, end="")
                 _held_line_start = ""
             elif fresh_line and _line_open:
                 print()
             print(*args, **kwargs)
-            _line_open = not end.endswith("\n")
-        elif not end.endswith("\n"):
+            _line_open = not ends_line
+        elif fresh_line:
+            # Hidden side note: not part of the held line start.
+            _hidden_note_open = not ends_line
+        elif _hidden_note_open:
+            # Hidden rest of a hidden side note.
+            _hidden_note_open = not ends_line
+        elif not ends_line:
             sep = kwargs.get("sep") or " "
             _held_line_start += sep.join(str(a) for a in args) + end
         else:

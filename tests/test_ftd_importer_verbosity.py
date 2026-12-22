@@ -173,3 +173,87 @@ def test_quiet_and_verbose_together_are_refused(capsys: Any) -> None:
     with pytest.raises(SystemExit):
         imp.main(["--host", "fw", "-u", "admin", "-p", "pw", "-q", "-v"])
     capsys.readouterr()
+
+
+# A hidden warning about the item in progress must not drop the item's name
+# from a failure line that follows it.
+
+NO_MEMBERS = "No valid member interfaces found (all members failed to resolve)"
+
+
+def _client_without_interfaces(monkeypatch: Any) -> Any:
+    """A real client whose member interface lookups all fail."""
+    client = imp.FTDAPIClient("fw", "admin", "pw")
+    monkeypatch.setattr(client, "get_physical_interface", lambda _hw: (False, "not found"))
+    return client
+
+
+def _run_etherchannel(monkeypatch: Any, capsys: Any, level: int) -> str:
+    monkeypatch.setattr(imp, "load_json_file", lambda _f: [{
+        "name": "po1", "hardwareName": "Port-channel1",
+        "memberInterfaces": [{"hardwareName": "Ethernet1/1"}],
+    }])
+    imp.set_verbosity(level)
+    client = _client_without_interfaces(monkeypatch)
+    assert imp.import_etherchannels(client, "ec.json", delay=0) is False
+    return capsys.readouterr().out.split(RULE + "\n")[-1]
+
+
+def _run_bridge_group(monkeypatch: Any, capsys: Any, level: int) -> str:
+    monkeypatch.setattr(imp, "load_json_file", lambda _f: [{
+        "name": "bg1", "selectedInterfaces": [{"hardwareName": "Ethernet1/2"}],
+    }])
+    imp.set_verbosity(level)
+    client = _client_without_interfaces(monkeypatch)
+    assert imp.import_bridge_groups(client, "bg.json", delay=0) is False
+    return capsys.readouterr().out.split(RULE + "\n")[-1]
+
+
+def test_quiet_etherchannel_failure_keeps_its_name_after_a_hidden_warning(monkeypatch: Any, capsys: Any) -> None:
+    assert _run_etherchannel(monkeypatch, capsys, imp.QUIET) == (
+        f"  [1/1] Creating: po1 (Port-channel1)... [FAIL] {NO_MEMBERS}\n"
+    )
+
+
+def test_quiet_bridge_group_failure_keeps_its_name_after_a_hidden_warning(monkeypatch: Any, capsys: Any) -> None:
+    assert _run_bridge_group(monkeypatch, capsys, imp.QUIET) == (
+        f"  [1/1] Creating: bg1... [FAIL] {NO_MEMBERS}\n"
+    )
+
+
+def test_default_level_shows_the_member_warning_on_its_own_line(monkeypatch: Any, capsys: Any) -> None:
+    assert _run_etherchannel(monkeypatch, capsys, imp.NORMAL) == (
+        "  - EtherChannels\n"
+        "  [1/1] Creating: po1 (Port-channel1)... \n"
+        "    Warning: Could not resolve member Ethernet1/1\n"
+        f"[FAIL] {NO_MEMBERS}\n"
+    )
+    assert _run_bridge_group(monkeypatch, capsys, imp.NORMAL) == (
+        "  - Bridge Groups\n"
+        "  [1/1] Creating: bg1... \n"
+        "      [WARNING] Could not resolve member Ethernet1/2\n"
+        f"[FAIL] {NO_MEMBERS}\n"
+    )
+
+
+def test_quiet_failure_keeps_its_name_after_a_hidden_two_part_note(capsys: Any) -> None:
+    """The switchport notice: '[INFO] ... converting...' then '[OK]', both hidden."""
+    imp.set_verbosity(imp.QUIET)
+    imp._out(imp.NORMAL, "  [1/2] Processing: a...", end=" ")
+    imp._out(imp.NORMAL, "      [INFO] converting...", fresh_line=True, end=" ")
+    imp._out(imp.NORMAL, "[OK]")
+    imp._out(imp.QUIET, "[FAIL] re-fetch failed")
+    assert capsys.readouterr().out == "  [1/2] Processing: a... [FAIL] re-fetch failed\n"
+
+
+def test_quiet_still_drops_the_line_of_an_item_that_succeeded(capsys: Any) -> None:
+    imp.set_verbosity(imp.QUIET)
+    imp._out(imp.NORMAL, "  [1/2] Creating: a...", end=" ")
+    imp._out(imp.NORMAL, "    Warning: partly resolved", fresh_line=True)
+    imp._out(imp.NORMAL, "[OK]")
+    imp._out(imp.NORMAL, "  [2/2] Creating: b...", end=" ")
+    imp._out(imp.NORMAL, "      [INFO] converting...", fresh_line=True, end=" ")
+    imp._out(imp.QUIET, "[FAIL] conversion failed")
+    imp._out(imp.NORMAL, "[OK]")
+    imp._out(imp.QUIET, "Summary")
+    assert capsys.readouterr().out == "  [2/2] Creating: b... [FAIL] conversion failed\nSummary\n"
