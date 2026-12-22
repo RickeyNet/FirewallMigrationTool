@@ -1792,15 +1792,15 @@ This tab lets you browse and search the converted files (FTD / PAN-OS JSON and F
 
 | Field | Description |
 |-------|-------------|
-| **Config Directory** | Folder containing JSON files. Click **Browse...** to select. |
-| **JSON Base Name** | The base name prefix used during conversion (e.g., `ftd_config`). |
+| **Config Directory** | Folder containing the converted files. Click **Browse...** to select. |
+| **JSON Base Name** | The base name used during conversion (e.g., `ftd_config`, `pa_config` or `fg_config`). Despite the label, it also finds the FortiGate `.conf` file. |
 
 #### How to Use the Config Viewer
 
-1. Set the **Config Directory** to the folder with your converted JSON files.
-2. Enter the **JSON Base Name** (e.g., `ftd_config` or `pa_config`).
+1. Set the **Config Directory** to the folder with your converted files.
+2. Enter the **JSON Base Name** (e.g., `ftd_config`, `pa_config` or `fg_config`).
 3. Click **Load Files**. The left pane populates with all matching `{base}_*.json` files and `{base}.conf`. Starting a conversion fills in the folder and base name for you. To view any other file, click **Open File...**.
-4. Click any file in the left pane to display its contents (auto-formatted as pretty-printed JSON) in the right pane.
+4. Click any file in the left pane to display its contents in the right pane. JSON is auto-formatted (pretty-printed); FortiGate `.conf` and other text files are shown as they are.
 5. Use the **Search** bar to find text within the displayed file:
    - Type a search term and press **Enter** or click **Find Next**.
    - Click **Find Prev** to search backward.
