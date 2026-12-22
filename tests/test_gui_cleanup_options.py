@@ -321,6 +321,64 @@ def test_ticks_stay_with_their_target(cleanup_tab):
 
 
 # ---------------------------------------------------------------------------
+# 'Delete ALL custom objects': one shared box, unticked on a target change
+# ---------------------------------------------------------------------------
+class _Box:
+    def __init__(self, value=False):
+        self.value = value
+
+    def set(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+
+def _delete_all_app(target):
+    app = types.SimpleNamespace(cln_all_var=_Box(), _cln_all_target=target)
+    app.switch = lambda t: gui_app.App._reset_delete_all_for_target(app, t)
+    return app
+
+
+def test_delete_all_tick_is_cleared_when_the_target_changes():
+    app = _delete_all_app(FTD)
+    app.cln_all_var.set(True)
+    app.switch(PA)
+    assert app.cln_all_var.get() is False
+
+    # ...and in every direction, including through the locked FortiGate tab.
+    app.cln_all_var.set(True)
+    app.switch("FortiGate")
+    assert app.cln_all_var.get() is False
+    app.cln_all_var.set(True)
+    app.switch(FTD)
+    assert app.cln_all_var.get() is False
+
+
+def test_delete_all_tick_survives_a_redraw_for_the_same_target():
+    app = _delete_all_app(FTD)
+    app.cln_all_var.set(True)
+    app.switch(FTD)  # e.g. the source changed, the target did not
+    assert app.cln_all_var.get() is True
+
+
+def test_delete_all_reset_is_a_no_op_when_the_cleanup_tab_was_never_built():
+    app = types.SimpleNamespace()
+    gui_app.App._reset_delete_all_for_target(app, PA)
+    assert not hasattr(app, "_cln_all_target")
+
+
+def test_platform_change_resets_delete_all_for_the_new_target():
+    from unittest.mock import MagicMock
+
+    app = MagicMock()
+    app.platform_var.get.return_value = FTD
+    app._current_source = "FortiGate"
+    gui_app.App._on_platform_change(app)
+    app._reset_delete_all_for_target.assert_called_once_with(FTD)
+
+
+# ---------------------------------------------------------------------------
 # Restricted builds without the cleanup feature
 # ---------------------------------------------------------------------------
 def test_update_is_a_no_op_when_the_cleanup_tab_was_never_built():

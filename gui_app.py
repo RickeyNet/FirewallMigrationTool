@@ -2042,6 +2042,10 @@ class App(tk.Tk):
 
         self._set_window_title(self._current_source, self._current_platform)
 
+        # 'Delete ALL custom objects' is one box for every target: untick it
+        # when the target changes, so it never carries over to another device.
+        self._reset_delete_all_for_target(self._current_platform)
+
         # Rebuild the Import tab's Selective Import checkboxes for the new
         # target (hidden when its importer has no selective import).
         self._update_selective_import_options(self._current_platform)
@@ -3296,6 +3300,7 @@ class App(tk.Tk):
         ttk.Checkbutton(
             del_frame, text="Delete ALL custom objects", variable=self.cln_all_var,
         ).grid(row=0, column=0, columnspan=3, sticky=tk.W, padx=6, pady=4)
+        self._cln_all_target = self._current_platform
 
         # The per-type checkboxes come from the CLEANUP_DELETE_OPTIONS catalog
         # of the active target, so the labels/flags stay in lock-step with
@@ -3386,6 +3391,20 @@ class App(tk.Tk):
                 row=row, column=col, sticky=tk.W, padx=6, pady=2,
             )
         self.cln_del_vars = target_vars
+
+    def _reset_delete_all_for_target(self, target: str) -> None:
+        """Untick 'Delete ALL custom objects' when the target has changed.
+
+        Unlike the per-type boxes, that box is shared by every target, so a
+        tick made for one device must not survive a switch to another. A
+        redraw for the same target (e.g. a source change) leaves it alone.
+        """
+        var = getattr(self, "cln_all_var", None)
+        if var is None:
+            return  # Cleanup tab not built (restricted build) or not built yet
+        if getattr(self, "_cln_all_target", target) != target:
+            var.set(False)
+        self._cln_all_target = target
 
     def _cleanup_delete_ticks(self) -> Dict[str, Dict[str, bool]]:
         """Snapshot of every target's What-to-Delete ticks."""
