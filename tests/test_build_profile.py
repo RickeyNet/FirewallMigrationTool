@@ -1,0 +1,79 @@
+"""Build-script dependency install: uses requirements-dev.txt and stops on failure."""
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import build_profile  # noqa: E402
+
+
+def test_requirements_dev_includes_runtime_requirements():
+    lines = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
+    assert "-r requirements.txt" in [line.strip() for line in lines]
+    assert any(line.lower().startswith("pyinstaller") for line in lines)
+
+
+def test_install_uses_requirements_file_and_shows_output(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(build_profile.subprocess, "run", fake_run)
+    assert build_profile.install_build_dependencies() == 0
+    cmd, kwargs = calls[0]
+    assert cmd == [sys.executable, "-m", "pip", "install", "-r",
+                   str(ROOT / "requirements-dev.txt")]
+    # pip output must reach the console, not be captured or discarded.
+    assert "stdout" not in kwargs and "stderr" not in kwargs
+    assert not kwargs.get("capture_output")
+
+
+def test_missing_requirements_file_fails_without_running_pip(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(build_profile, "REQUIREMENTS_FILE", tmp_path / "requirements-dev.txt")
+    monkeypatch.setattr(build_profile.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("pip ran")))
+    assert build_profile.install_build_dependencies() != 0
+    assert "Missing requirements file" in capsys.readouterr().out
+
+
+def test_failed_install_stops_build_before_pyinstaller(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr(build_profile.subprocess, "run", fake_run)
+    # Keep generated files out of the checkout.
+    monkeypatch.setattr(build_profile, "write_runtime_profile",
+                        lambda *a, **k: tmp_path / "runtime.json")
+    monkeypatch.setattr(build_profile, "write_version_info",
+                        lambda *a, **k: tmp_path / "version_info.txt")
+    monkeypatch.setattr(sys, "argv", ["build_profile.py", "full"])
+
+    assert build_profile.main() == 7
+    assert len(calls) == 1 and "pip" in calls[0]
+    assert "pip install failed" in capsys.readouterr().out
+
+
+def test_bat_installs_from_requirements_file_and_stops_on_failure():
+    text = (ROOT / "build.bat").read_text(encoding="utf-8")
+    pip_lines = [line for line in text.splitlines() if "-m pip install" in line]
+    assert pip_lines == ['py -3.14 -m pip install -r "%~dp0requirements-dev.txt"']
+    after = text.split(pip_lines[0], 1)[1].split("echo       Done.", 1)[0]
+    assert "exit /b 1" in after and "call :restore_version" in after
+
+
+def test_dry_run_prints_command_and_exits_zero():
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "build_profile.py"), "full", "--dry-run"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0
+    assert "PyInstaller" in result.stdout

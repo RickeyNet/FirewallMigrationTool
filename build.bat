@@ -50,9 +50,21 @@ echo.
 
 REM Install dependencies if needed
 echo [1/3] Installing dependencies (Python 3.14)...
-py -3.14 -m pip install pyyaml requests urllib3 pyinstaller >nul 2>&1
+if not exist "%~dp0requirements-dev.txt" (
+    echo [ERROR] Missing requirements file: %~dp0requirements-dev.txt
+    call :restore_version
+    pause
+    exit /b 1
+)
+py -3.14 -m pip install -r "%~dp0requirements-dev.txt"
 if errorlevel 1 (
-    echo [WARN] pip install had warnings - continuing anyway...
+    echo.
+    echo [ERROR] Installing dependencies failed! Check the pip output above.
+    echo         Build stopped.
+    echo.
+    call :restore_version
+    pause
+    exit /b 1
 )
 echo       Done.
 echo.
