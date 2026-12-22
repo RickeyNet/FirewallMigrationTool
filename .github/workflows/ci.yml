@@ -16,6 +16,9 @@ permissions:
 jobs:
   test:
     name: Lint and test (${{ matrix.os }})
+    # The weekly run exists only for the dependency audit below; the code
+    # has not changed since the last push, so lint and tests are skipped.
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
