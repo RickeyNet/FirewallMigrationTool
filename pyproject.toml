@@ -1,0 +1,8 @@
+[tool.pytest.ini_options]
+# pytest-asyncio (a third-party plugin these tests do not use) imports
+# asyncio.AbstractEventLoopPolicy while it loads, which Python 3.14 deprecates
+# (removal in 3.16). A filterwarnings entry cannot silence it when the run is
+# started with -W error::DeprecationWarning, because pytest applies command-line
+# -W filters after the configured ones. So keep that one plugin from loading.
+# Harmless where pytest-asyncio is not installed.
+addopts = "-p no:asyncio"
