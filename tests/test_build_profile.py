@@ -1,4 +1,5 @@
 """Build-script dependency install: uses requirements-dev.txt and stops on failure."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,33 @@ def test_requirements_dev_includes_runtime_requirements():
     lines = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
     assert "-r requirements.txt" in [line.strip() for line in lines]
     assert any(line.lower().startswith("pyinstaller") for line in lines)
+
+
+def _requirement_names(path, separator):
+    names = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            name, sep, version = line.partition(separator)
+            assert sep and version.strip(), f"{path.name}: {line!r} lacks {separator}"
+            names[name.strip().lower()] = version.strip()
+    return names
+
+
+def test_build_pins_every_runtime_package_to_an_exact_version():
+    dev = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
+    assert "-r requirements-lock.txt" in [line.strip() for line in dev]
+    minimums = _requirement_names(ROOT / "requirements.txt", ">=")
+    pins = _requirement_names(ROOT / "requirements-lock.txt", "==")
+    assert set(minimums) <= set(pins)
+    for name, version in pins.items():
+        assert re.fullmatch(r"\d+(\.\d+)*", version), f"{name}=={version} is not exact"
+
+    def as_tuple(version):
+        return tuple(int(part) for part in version.split("."))
+
+    for name, minimum in minimums.items():
+        assert as_tuple(pins[name]) >= as_tuple(minimum), name
 
 
 def test_install_uses_requirements_file_and_shows_output(monkeypatch):

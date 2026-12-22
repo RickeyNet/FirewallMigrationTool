@@ -126,6 +126,7 @@ FirewallMigrationTool/
 ├── cleanup_auth.py                     # Cleanup password authentication module
 ├── set_cleanup_password.py             # Utility to change built-in default password
 ├── requirements.txt                    # Python dependencies
+├── requirements-lock.txt               # Exact versions bundled into the .exe build
 ├── build.bat                           # Windows .exe build script (optional)
 ├── FortiGateToFTDTool/                 # FortiGate → Cisco FTD
 │   ├── fortigate_converter.py          # Convert FortiGate YAML → FTD JSON
@@ -170,6 +171,8 @@ Only needed if you plan to change the code. Install the build and test tools, th
 pip install -r requirements-dev.txt
 python -m pre_commit install
 ```
+
+`requirements-dev.txt` also installs `requirements-lock.txt`, which pins the runtime libraries to exact versions so every `.exe` build bundles the same ones. `requirements.txt` keeps minimum versions for running from source.
 
 Each commit then runs `ruff check` (rules in `pyproject.toml`) and the test suite (`python -m pytest -q`). To run both by hand without committing:
 

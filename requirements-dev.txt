@@ -1,6 +1,8 @@
 # Build and test dependencies. Installs the runtime packages too.
 #   pip install -r requirements-dev.txt
 -r requirements.txt
+# Exact versions of those runtime packages, so every build bundles the same ones.
+-r requirements-lock.txt
 pyinstaller==6.22.3
 pytest==9.2.0
 # Keep ruff in step with the rev in .pre-commit-config.yaml.

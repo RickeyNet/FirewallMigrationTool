@@ -1,0 +1,12 @@
+# Exact versions of the runtime packages that go into the built .exe, so
+# two builds on different days bundle the same code. Installed through
+# requirements-dev.txt; Dependabot raises these weekly.
+# requirements.txt keeps minimum versions for people running from source,
+# who may be on an older Python than the build uses.
+pyyaml==6.0.5
+requests==2.34.2
+urllib3==2.8.1
+# Pulled in by requests and bundled with it.
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22

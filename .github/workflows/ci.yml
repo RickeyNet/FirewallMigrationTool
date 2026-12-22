@@ -30,6 +30,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
+            requirements-lock.txt
             requirements-dev.txt
 
       - name: Install dependencies
@@ -58,3 +59,7 @@ jobs:
 
       - name: Audit runtime dependencies
         run: python -m pip_audit -r requirements.txt
+
+      # The exact versions the built .exe bundles.
+      - name: Audit pinned build dependencies
+        run: python -m pip_audit -r requirements-lock.txt
