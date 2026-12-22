@@ -431,9 +431,12 @@ supported direction (FG->FTD, FG->PA, ASA->PA, FTD->FG, PA->FG) where applicable
 
 ### Tier 4 - Migration quality & safety (high leverage)
 
-- [ ] Pre-flight validation + diff
+- [~] Pre-flight validation + diff
   - Scope: Parse source and report exactly what will / will not convert BEFORE pushing;
     per-object source->target diff. Builds on the existing `verify` skill at config level.
+  - Partly done: FortiGate conversions list the source sections that were NOT CONVERTED
+    (console, `*_summary.json`, and a warning dialog in the GUI when the conversion ends).
+  - Remaining: the per-object source->target diff.
   - Priority: High - de-risks every other migration.
 
 - [ ] Rollback / snapshot

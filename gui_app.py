@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 import threading
 import ctypes
+import functools
 import sys
 import os
 import re
@@ -645,6 +646,82 @@ def _convert_input_label(source: str, ftd_file_mode: bool = False) -> str:
     if source == "Cisco FTD" and not ftd_file_mode:
         return CONVERT_INPUT_LABELS[FTD_API_INPUT]
     return CONVERT_INPUT_LABELS.get(source, f"{source} Config:")
+
+
+def _file_stamp(path: str) -> Optional[Tuple[int, int]]:
+    """Return (modified time, size) of a file, or None when it can't be read.
+
+    Compared before and after a conversion to tell a freshly written summary
+    from one left behind by an earlier run.
+    """
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _read_not_converted(summary_path: str) -> List[Dict[str, Any]]:
+    """Read the ``not_converted`` list from a converter's ``*_summary.json``.
+
+    Returns only well-formed entries (a section name and a positive count).
+    Returns an empty list - never raises - when the file is missing,
+    unreadable, not JSON, or has no usable ``not_converted`` key (for example
+    a summary written by an older version of the converter).
+    """
+    try:
+        with open(summary_path, "r", encoding="utf-8") as handle:
+            summary = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(summary, dict):
+        return []
+    raw = summary.get("not_converted")
+    if not isinstance(raw, list):
+        return []
+    items: List[Dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        section = entry.get("section")
+        count = entry.get("count")
+        if not isinstance(section, str) or not section.strip():
+            continue
+        if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+            continue
+        consequence = entry.get("consequence")
+        items.append({
+            "section": section.strip(),
+            "count": count,
+            "consequence": consequence.strip() if isinstance(consequence, str) else "",
+        })
+    return items
+
+
+def _build_not_converted_message(items: List[Dict[str, Any]]) -> str:
+    """Build the warning text for sections the converter left out.
+
+    ``items`` is the result of _read_not_converted(). Returns "" when there
+    is nothing to report, which means no dialog is shown.
+    """
+    if not items:
+        return ""
+    lines = [
+        "The conversion finished, but these FortiGate sections were "
+        "NOT CONVERTED:",
+        "",
+    ]
+    for item in items:
+        noun = "entry" if item["count"] == 1 else "entries"
+        lines.append(f"• {item['section']} - {item['count']} {noun}")
+        if item["consequence"]:
+            lines.append(f"    {item['consequence']}")
+    lines.append("")
+    lines.append(
+        "The import will not include them. Configure them by hand on the "
+        "target firewall."
+    )
+    return "\n".join(lines)
 
 
 DEFAULT_PRODUCT_NAME = "Firewall Migration Tool"
@@ -1287,6 +1364,7 @@ class App(tk.Tk):
 
         self._running = False
         self._worker_thread: Optional[threading.Thread] = None
+        self._on_done: Optional[Any] = None  # run once when an operation ends
         self._output_queue: queue.Queue = queue.Queue()
 
         # Widgets whose 'state' is managed explicitly (Run/Cancel buttons via
@@ -4886,16 +4964,22 @@ class App(tk.Tk):
         argv: List[str],
         text_widget: tk.Text,
         label: str = "Operation",
+        on_done: Optional[Any] = None,
     ) -> None:
         """
         Run a module's main(argv) in a background thread while capturing
         all stdout/stderr output and streaming it to the given text widget.
+
+        ``on_done`` (optional, no arguments) is called on the Tk main thread
+        once the operation has finished and the buttons are enabled again.
         """
         if self._running:
             messagebox.showwarning(
                 "Busy", "An operation is already running. Please wait.",
             )
             return
+
+        self._on_done = on_done
 
         self._clear_output(text_widget)
         self._append_output(text_widget, f"> {label} {' '.join(_redact_argv(argv))}\n\n")
@@ -4997,6 +5081,13 @@ class App(tk.Tk):
                     self._set_buttons_state(tk.NORMAL)
                     self.status_var.set("Ready")
                     self._update_matrix_rain()
+                    on_done = getattr(self, "_on_done", None)
+                    self._on_done = None
+                    if callable(on_done):
+                        try:
+                            on_done()
+                        except Exception:  # a notice must never break the app
+                            pass
                     return
                 self._append_output(widget, text)
         except queue.Empty:
@@ -5210,7 +5301,46 @@ class App(tk.Tk):
             else:
                 main_fn = convert_main
 
-        self._run_in_thread(main_fn, argv, self.conv_output, "Convert")
+        on_done: Optional[Any] = None
+        if self._current_source == "FortiGate":
+            # After the run, warn about source sections the converter skipped.
+            # The stamp taken now tells a fresh summary from an old one.
+            summary_path = f"{full_base}_summary.json"
+            on_done = functools.partial(
+                self._notify_not_converted, summary_path,
+                _file_stamp(summary_path),
+            )
+
+        self._run_in_thread(
+            main_fn, argv, self.conv_output, "Convert", on_done=on_done,
+        )
+
+    def _notify_not_converted(
+        self,
+        summary_path: str,
+        stamp_before: Optional[Tuple[int, int]] = None,
+    ) -> None:
+        """Warn about FortiGate sections the finished conversion left out.
+
+        Reads ``not_converted`` from the summary file the converter wrote and
+        shows a themed warning listing each section. Shows nothing when the
+        list is empty, when the file is missing or unreadable, or when the
+        file is unchanged since before the run (a failed conversion leaving
+        an earlier run's summary behind). Never raises.
+        """
+        try:
+            stamp_after = _file_stamp(summary_path)
+            if stamp_after is None or stamp_after == stamp_before:
+                return
+            message = _build_not_converted_message(
+                _read_not_converted(summary_path),
+            )
+            if message:
+                self._show_message(
+                    "Sections Not Converted", message, kind="warning",
+                )
+        except Exception:  # a notice must never break a finished conversion
+            pass
 
     def _run_import(self) -> None:
         # Import to FortiGate via API is not supported - config is applied manually
