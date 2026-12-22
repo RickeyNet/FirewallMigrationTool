@@ -1584,7 +1584,7 @@ This tab converts a source firewall configuration file into JSON files ready for
 
 | Field | Description |
 |-------|-------------|
-| **Input YAML / Input Config** | Path to the source configuration file. FortiGate uses YAML format; Cisco ASA uses plain text. Click **Browse...** to select. |
+| **&lt;Source&gt; Config (&lt;format&gt;)** | Path to the source configuration file. The label names the selected source and its format: **FortiGate Config (YAML)**, **Cisco ASA Config (Text)**, **Palo Alto Config (XML)** or **Cisco FTD Config (JSON)**. A Cisco FTD source read over the live API shows **FTD Host / IP** instead. Click **Browse...** to select. |
 | **Output Directory** | Folder where generated JSON files will be saved. Defaults to the application directory. |
 | **Output Base Name** | Prefix for all generated JSON files (e.g., `ftd_config` produces `ftd_config_address_objects.json`, etc.). Defaults to `ftd_config` for FTD or `pa_config` for PAN-OS. |
 | **Target Model** | The specific hardware model you are migrating to. This controls port mapping and interface counts. |
@@ -1593,7 +1593,7 @@ This tab converts a source firewall configuration file into JSON files ready for
 
 #### How to Run a Conversion
 
-1. Click **Browse...** next to "Input YAML" and select your source configuration file.
+1. Click **Browse...** next to the source config field (for example "FortiGate Config (YAML)") and select your source configuration file.
 2. Click **Browse...** next to "Output Directory" to choose where JSON files will be saved (or leave the default).
 3. Optionally change the **Output Base Name** if you want a custom file prefix.
 4. Select your **Target Model** from the dropdown.

@@ -264,7 +264,11 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     `if self.conv_output_var.get().strip() in DEFAULT_OUTPUT_BASES`. Custom names
     typed by the user now survive any number of source/target changes.
 
-- [ ] Make Input Config label wording consistent across sources
+- [x] Make Input Config label wording consistent across sources
+  - Done: File inputs now read `"<Source> Config (<format>):"` - "FortiGate
+    Config (YAML):", "Cisco ASA Config (Text):", "Palo Alto Config (XML):",
+    "Cisco FTD Config (JSON):" - and FTD API mode keeps "FTD Host / IP:". All
+    come from one `CONVERT_INPUT_LABELS` dictionary via `_convert_input_label()`.
   - Scope: Current labels mix format, generic, and connection wording:
     "Input YAML:" (FG), "Input Config:" (ASA), "Input XML:" (PA),
     "FTD Config JSON:" (FTD file mode), "FTD Host / IP:" (FTD API mode).

@@ -295,6 +295,29 @@ DEFAULT_OUTPUT_BASES = {"", "ftd_config", "pa_config", "fg_config"}
 
 DEFAULT_DIR = APP_DIR
 
+# Convert tab input-field label for each source platform. File inputs follow
+# one pattern, "<Source> Config (<format>):". A Cisco FTD source read over the
+# live API takes a host instead of a file, so it keeps its own wording.
+FTD_API_INPUT = "Cisco FTD (live API)"
+CONVERT_INPUT_LABELS = {
+    "FortiGate": "FortiGate Config (YAML):",
+    "Cisco ASA": "Cisco ASA Config (Text):",
+    "Palo Alto": "Palo Alto Config (XML):",
+    "Cisco FTD": "Cisco FTD Config (JSON):",
+    FTD_API_INPUT: "FTD Host / IP:",
+}
+
+
+def _convert_input_label(source: str, ftd_file_mode: bool = False) -> str:
+    """Return the Convert tab input label for a source platform.
+
+    ``ftd_file_mode`` only matters for a Cisco FTD source: False is the
+    live-API mode (a host/IP), True is the exported-JSON file mode.
+    """
+    if source == "Cisco FTD" and not ftd_file_mode:
+        return CONVERT_INPUT_LABELS[FTD_API_INPUT]
+    return CONVERT_INPUT_LABELS.get(source, f"{source} Config:")
+
 
 DEFAULT_PRODUCT_NAME = "Firewall Migration Tool"
 
@@ -1197,13 +1220,13 @@ class App(tk.Tk):
             # When source is ASA, target must be Palo Alto PAN-OS
             self._configure_target_selector(targets)
             self._on_platform_change()
-            self.conv_input_label.configure(text="Input Config:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
         elif source == "Palo Alto":
             # When source is Palo Alto, target must be FortiGate
             self._configure_target_selector(targets)
             self._on_platform_change()
-            self.conv_input_label.configure(text="Input XML:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
         elif source == "Cisco FTD":
             # FTD → FortiGate: default to live API mode
@@ -1211,7 +1234,7 @@ class App(tk.Tk):
             self._on_platform_change()
             self.conv_ftd_file_var.set(False)
             self.conv_ftd_file_check.grid()  # show the mode toggle
-            self.conv_input_label.configure(text="FTD Host / IP:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.DISABLED)
             self.conv_ha_label.configure(text="FTD Username:", foreground=self._colors["fg"])
@@ -1223,7 +1246,7 @@ class App(tk.Tk):
             # FortiGate - restore FTD and PA targets (not FortiGate-as-target)
             self._configure_target_selector(targets)
             self._on_platform_change()
-            self.conv_input_label.configure(text="Input YAML:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
 
         # The FortiGate YAML export how-to only applies to a FortiGate source.
@@ -1233,7 +1256,8 @@ class App(tk.Tk):
         """Toggle between live FDM API and JSON file input for Cisco FTD source."""
         if self.conv_ftd_file_var.get():
             # File mode - enable browse, update labels, hide username field
-            self.conv_input_label.configure(text="FTD Config JSON:")
+            self.conv_input_label.configure(
+                text=_convert_input_label("Cisco FTD", ftd_file_mode=True))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.NORMAL)
             self.conv_ha_entry.configure(state=tk.DISABLED)
@@ -1241,7 +1265,7 @@ class App(tk.Tk):
             self.conv_ha_hint.configure(text="(username/password not needed for file mode)")
         else:
             # API mode - restore host/username fields, disable browse
-            self.conv_input_label.configure(text="FTD Host / IP:")
+            self.conv_input_label.configure(text=_convert_input_label("Cisco FTD"))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.DISABLED)
             self.conv_ha_entry.configure(state=tk.NORMAL)
@@ -1514,7 +1538,8 @@ class App(tk.Tk):
         opts.pack(fill=tk.X, padx=8, pady=(8, 4))
 
         # Row 0: Input file
-        self.conv_input_label = ttk.Label(opts, text="Input YAML:")
+        self.conv_input_label = ttk.Label(
+            opts, text=_convert_input_label(DEFAULT_SOURCE_PLATFORM))
         self.conv_input_label.grid(row=0, column=0, sticky=tk.W, pady=3)
         self.conv_input_var = tk.StringVar()
         ttk.Entry(opts, textvariable=self.conv_input_var, width=60).grid(
@@ -3452,13 +3477,16 @@ class App(tk.Tk):
         put("The Convert tab's input field changes based on the selected source:\n\n")
         put("\u2022  ", "bullet")
         put("FortiGate: ", "bold")
-        put("Input YAML - path to a FortiGate config exported as YAML.\n", "bullet")
+        put("FortiGate Config (YAML) - path to a FortiGate config exported as YAML.\n",
+            "bullet")
         put("\u2022  ", "bullet")
         put("Cisco ASA: ", "bold")
-        put("Input Config - plain-text ASA config (.txt, .cfg, .conf).\n", "bullet")
+        put("Cisco ASA Config (Text) - plain-text ASA config (.txt, .cfg, .conf).\n",
+            "bullet")
         put("\u2022  ", "bullet")
         put("Palo Alto: ", "bold")
-        put("Input XML - a PAN-OS configuration export (running-config XML).\n", "bullet")
+        put("Palo Alto Config (XML) - a PAN-OS configuration export "
+            "(running-config XML).\n", "bullet")
         put("\u2022  ", "bullet")
         put("Cisco FTD: ", "bold")
         put("two modes - ", "bullet")
@@ -3466,8 +3494,8 @@ class App(tk.Tk):
         put(" (enter FTD Host / IP plus FTD username, then a password prompt) "
             "or ", "bullet")
         put("file mode", "italic")
-        put(" (check the toggle and browse to an exported FTD config JSON).\n\n",
-            "bullet")
+        put(" (check the toggle; the field becomes Cisco FTD Config (JSON) - "
+            "browse to an exported FTD config JSON).\n\n", "bullet")
 
         put("Other Convert Fields\n", "h2")
         put("\u2022  Output Directory: ", "bullet")
