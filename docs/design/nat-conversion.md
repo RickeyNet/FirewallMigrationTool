@@ -143,9 +143,11 @@ change of its own. This means the NAT converter must run **before** the policy
 converter and after the address, service and interface converters.
 
 PAN-OS wiring in `pa_converter.py`: the VIP mapping is merged into
-`address_name_map` (from `PAAddressConverter.get_name_map`) before
-`PAPolicyConverter` is built; `PAPolicyConverter._resolve_addresses` then
-resolves it. `PANatConverter.get_vip_service_overrides() -> Dict[str, str]`
+`address_name_map` (from `PAAddressConverter.get_name_map`) before that map is
+passed to `PAPolicyConverter.set_split_services`. The `PAPolicyConverter` object
+itself is constructed early in `main`, with the other converters, and only
+receives the map through that call, so the merge must come before the call, not
+before construction; `PAPolicyConverter._resolve_addresses` then resolves it. `PANatConverter.get_vip_service_overrides() -> Dict[str, str]`
 (sanitized VIP name → external-port service name) is applied in
 `PAPolicyConverter.convert`: a rule whose destination contains such a VIP gets
 that service in place of the policy's, and the swap is recorded in the NAT report.
