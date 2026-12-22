@@ -1531,8 +1531,8 @@ class InterfaceConverter:
         # --map-port don't draw from the free pool, so they always convert)
         print("\n  [Priority 4] Converting Standalone Physical Interfaces...")
         if len(self.available_ftd_ports) == 0 and len(physical_standalone) > 0:
-            print(f"    [WARNING] No free ports remaining for standalone interfaces "
-                  f"(only explicitly mapped ones will convert)")
+            print("    [WARNING] No free ports remaining for standalone interfaces "
+                  "(only explicitly mapped ones will convert)")
         for fg_name, properties in physical_standalone:
             if len(self.available_ftd_ports) == 0 and fg_name not in self.port_mapping:
                 print(f"    Skipped: {fg_name} (no ports available)")
