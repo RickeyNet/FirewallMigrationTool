@@ -37,7 +37,8 @@ def viewer(tk_root, tmp_path, monkeypatch):
         dir=tmp_path,
     )
     for name in ("_load_viewer_files", "_open_viewer_file", "_on_viewer_select",
-                 "_show_viewer_file", "_viewer_clear_highlights"):
+                 "_show_viewer_file", "_set_viewer_text", "_clear_viewer_text",
+                 "_viewer_clear_highlights"):
         setattr(app, name, types.MethodType(getattr(gui_app.App, name), app))
 
     for kind in ("showerror", "showinfo", "showwarning"):
@@ -339,3 +340,59 @@ def test_missing_folder_gives_the_invalid_directory_message(viewer):
 
     assert viewer.boxes == [("showerror", "Invalid Directory",
                              "Please select a valid config directory.")]
+
+
+# Load Files and the right pane ----------------------------------------------
+
+def test_loading_another_base_empties_the_right_pane(viewer):
+    _write(viewer.dir, "ftd_config_address_objects.json", '[{"name": "first"}]')
+    _write(viewer.dir, "pa_config_address_objects.json", '[{"name": "second"}]')
+    viewer._load_viewer_files()
+    assert "first" in viewer.click("ftd_config_address_objects.json")
+    viewer._viewer_search_idx = "2.0"
+    viewer._viewer_match_label.configure(text="1 of 1")
+    viewer.viewer_text.tag_add("search_hit", "1.0", "1.3")
+
+    viewer.viewer_base_var.set("pa_config")
+    viewer._load_viewer_files()
+
+    assert viewer.listed() == ["pa_config_address_objects.json"]
+    assert viewer.shown() == ""
+    assert viewer._viewer_search_idx == "1.0"
+    assert str(viewer._viewer_match_label.cget("text")) == ""
+    assert viewer.viewer_text.tag_ranges("search_hit") == ()
+    assert str(viewer.viewer_text.cget("state")) == tk.DISABLED
+    assert "second" in viewer.click("pa_config_address_objects.json")
+
+
+def test_loading_a_base_with_no_files_empties_the_right_pane(viewer):
+    _write(viewer.dir, "ftd_config_address_objects.json", '[{"name": "first"}]')
+    viewer._load_viewer_files()
+    viewer.click("ftd_config_address_objects.json")
+
+    viewer.viewer_base_var.set("nothing_here")
+    viewer._load_viewer_files()
+
+    assert viewer.listed() == []
+    assert viewer.shown() == ""
+    assert [b[:2] for b in viewer.boxes] == [("showinfo", "No Files")]
+
+
+def test_invalid_folder_keeps_the_list_and_the_file_shown(viewer):
+    _write(viewer.dir, "ftd_config_address_objects.json", '[{"name": "first"}]')
+    viewer._load_viewer_files()
+    before = viewer.click("ftd_config_address_objects.json")
+
+    viewer.viewer_dir_var.set(str(viewer.dir / "nope"))
+    viewer._load_viewer_files()
+
+    assert viewer.listed() == ["ftd_config_address_objects.json"]
+    assert viewer.shown() == before
+
+
+def test_viewer_box_is_labelled_base_name_not_json():
+    source = (ROOT / "gui_app.py").read_text(encoding="utf-8")
+    build = source[source.index("def _build_viewer_tab"):source.index("def _browse_viewer_dir")]
+    assert 'text="Base Name:"' in build
+    assert "JSON Base Name" not in build
+    assert "Enter the JSON Base Name" not in source

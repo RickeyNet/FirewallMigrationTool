@@ -48,10 +48,10 @@ The Status column was added when the fixes were made; each fixed row has a test 
 
 ## Smaller things seen, not worth a job of their own
 
-Both left as they are: neither is a row of the table.
+Neither is a row of the table; both were fixed afterwards.
 
-- `_load_viewer_files` clears the file list but not the right pane, so after
-  loading a different base the old file's contents stay on screen until a file
-  is clicked.
-- The box label says "JSON Base Name" and the docstrings say "JSON" throughout;
-  rename when fixes 1 and 2 land.
+- `_load_viewer_files` cleared the file list but not the right pane, so after
+  loading a different base the old file's contents stayed on screen until a file
+  was clicked. **Fixed:** Load Files now empties the right pane and its search.
+- The box label said "JSON Base Name" although it also matches `.conf` output.
+  **Fixed:** the box is labelled "Base Name".

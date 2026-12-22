@@ -1793,12 +1793,12 @@ This tab lets you browse and search the converted files (FTD / PAN-OS JSON and F
 | Field | Description |
 |-------|-------------|
 | **Config Directory** | Folder containing the converted files. Click **Browse...** to select. |
-| **JSON Base Name** | The base name used during conversion (e.g., `ftd_config`, `pa_config` or `fg_config`). Despite the label, it also finds the FortiGate `.conf` file. |
+| **Base Name** | The base name used during conversion (e.g., `ftd_config`, `pa_config` or `fg_config`). It finds the `{base}_*.json` files and the FortiGate `{base}.conf` file. |
 
 #### How to Use the Config Viewer
 
 1. Set the **Config Directory** to the folder with your converted files.
-2. Enter the **JSON Base Name** (e.g., `ftd_config`, `pa_config` or `fg_config`).
+2. Enter the **Base Name** (e.g., `ftd_config`, `pa_config` or `fg_config`).
 3. Click **Load Files**. The left pane populates with all matching `{base}_*.json` files and `{base}.conf`. Starting a conversion fills in the folder and base name for you. To view any other file, click **Open File...**.
 4. Click any file in the left pane to display its contents in the right pane. JSON is auto-formatted (pretty-printed); FortiGate `.conf` and other text files are shown as they are.
 5. Use the **Search** bar to find text within the displayed file:
@@ -1831,7 +1831,7 @@ The theme dropdown in the top-right corner switches the entire application's col
 - **Status bar:** The bottom of the window shows the current status (Ready, Running, Cancelled, or Done).
 - **Output console:** Each tab has its own output console. Console text is read-only but can be selected and copied. Use **Clear Output** to reset it.
 - **Config directory consistency:** The Convert tab's output directory and the Import tab's config directory should point to the same folder.
-- **Base name consistency:** The output base name in the Convert tab must match the JSON base name in the Import and Config Viewer tabs.
+- **Base name consistency:** The output base name in the Convert tab must match the JSON base name in the Import tab and the base name in the Config Viewer tab.
 - **Credential reuse:** The Import and Cleanup tabs have separate credential fields. Credentials are not shared between tabs.
 - **Compiled executable:** When running from the `.exe`, all functionality is identical. No Python installation is needed on the target machine.
 

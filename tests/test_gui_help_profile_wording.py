@@ -76,7 +76,7 @@ def test_restricted_build_help_still_explains_its_own_pair(monkeypatch, profile)
     assert "Interface Aggregation Scale-Up (FortiGate \u2192 FTD)\n" in text
     assert "application: FTD JSON output. Open File..." in text
     assert "such as a FortiGate YAML source file." in text
-    assert "Enter the JSON Base Name (e.g., ftd_config).\n" in text
+    assert "Enter the Base Name (e.g., ftd_config).\n" in text
 
 
 def test_cleanup_help_follows_the_profile(monkeypatch):

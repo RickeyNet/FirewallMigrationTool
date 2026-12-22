@@ -3818,7 +3818,8 @@ class App(tk.Tk):
             row=0, column=2, padx=4,
         )
 
-        ttk.Label(top, text="JSON Base Name:").grid(row=1, column=0, sticky=tk.W, pady=3)
+        # Not "JSON": the base name also matches the FortiGate .conf output.
+        ttk.Label(top, text="Base Name:").grid(row=1, column=0, sticky=tk.W, pady=3)
         self.viewer_base_var = tk.StringVar(value=VIEWER_DEFAULT_BASE)
         ttk.Entry(top, textvariable=self.viewer_base_var, width=30).grid(
             row=1, column=1, sticky=tk.W, padx=4,
@@ -3913,6 +3914,9 @@ class App(tk.Tk):
 
         self.viewer_listbox.delete(0, tk.END)
         self._viewer_files = files
+        # The list is new and nothing in it is selected, so the file shown
+        # before no longer belongs to it: empty the right pane too.
+        self._clear_viewer_text()
 
         if not files:
             messagebox.showinfo(
@@ -3955,8 +3959,14 @@ class App(tk.Tk):
 
     def _show_viewer_file(self, filepath: str) -> None:
         """Put one file's contents in the right pane."""
-        display = read_viewer_file(filepath)
+        self._set_viewer_text(read_viewer_file(filepath))
 
+    def _clear_viewer_text(self) -> None:
+        """Empty the right pane and forget the search in it."""
+        self._set_viewer_text("")
+
+    def _set_viewer_text(self, display: str) -> None:
+        """Replace the right pane's text and reset the search."""
         self.viewer_text.configure(state=tk.NORMAL)
         self.viewer_text.delete("1.0", tk.END)
         self.viewer_text.insert("1.0", display)
@@ -4760,7 +4770,7 @@ class App(tk.Tk):
         put("How to Use\n", "h2")
         put("1.  Set the Config Directory to the folder with your converted files. "
             "Starting a conversion fills in the folder and base name for you.\n", "bullet")
-        put("2.  Enter the JSON Base Name (e.g., ", "bullet")
+        put("2.  Enter the Base Name (e.g., ", "bullet")
         for _i, (_base, _label) in enumerate(_bases):
             if _i:
                 put(" or ", "bullet")
