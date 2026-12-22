@@ -570,12 +570,41 @@ def find_viewer_files(config_dir: str, base: str) -> list[str]:
     return files
 
 
+def _decode_unmarked_utf16(data: bytes) -> str | None:
+    """Text of a UTF-16 file saved without a byte-order mark, else None.
+
+    Such text has its zero bytes on one side of each byte pair: the high
+    byte of every English letter, digit, space and line break. Binary files
+    scatter zero bytes on both sides, or decode to control characters.
+    """
+    if len(data) < 2 or len(data) % 2:
+        return None
+    pairs = len(data) // 2
+    first_zeros = data[0::2].count(0)
+    second_zeros = data[1::2].count(0)
+    if second_zeros > first_zeros:
+        codec, many, few = "utf-16-le", second_zeros, first_zeros
+    else:
+        codec, many, few = "utf-16-be", first_zeros, second_zeros
+    # At least 3 in 10 pairs carry a zero on the usual side, and at most
+    # 1 in 50 on the other (characters such as U+0100 have a zero low byte).
+    if many * 10 < pairs * 3 or few * 50 > pairs:
+        return None
+    try:
+        text = data.decode(codec)
+    except UnicodeDecodeError:
+        return None
+    if any(ord(ch) < 32 and ch not in "\t\n\r\f" for ch in text):
+        return None
+    return text
+
+
 def read_viewer_file(filepath: str) -> str:
     """Text to show in the Config Viewer for ``filepath``. Never raises.
 
     JSON is re-indented (keeping non-English characters readable); any other
     text is shown as it is. A byte-order mark is dropped, UTF-16 files are
-    decoded, and bytes that are not valid UTF-8 are shown as replacement
+    decoded (with or without a byte-order mark), and bytes that are not valid UTF-8 are shown as replacement
     characters instead of failing. Unreadable and non-text files give a
     plain message.
     """
@@ -588,7 +617,10 @@ def read_viewer_file(filepath: str) -> str:
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         raw = data.decode("utf-16", errors="replace")
     elif b"\x00" in data:
-        return VIEWER_NOT_TEXT_MESSAGE
+        unmarked = _decode_unmarked_utf16(data)
+        if unmarked is None:
+            return VIEWER_NOT_TEXT_MESSAGE
+        raw = unmarked
     else:
         try:
             raw = data.decode("utf-8-sig")

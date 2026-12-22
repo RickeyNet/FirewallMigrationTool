@@ -158,6 +158,33 @@ def test_utf16_file_is_read(viewer):
     assert viewer.click("ftd_config_summary.json") == '{\n  "a": "büro"\n}'
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_file_without_a_byte_order_mark_is_read(viewer, encoding):
+    _write(viewer.dir, "ftd_config_summary.json", '{"a":"büro"}', encoding=encoding)
+    viewer._load_viewer_files()
+
+    assert viewer.click("ftd_config_summary.json") == '{\n  "a": "büro"\n}'
+
+
+def test_utf16_text_without_a_byte_order_mark_is_shown_as_it_is(viewer):
+    text = "config system global\r\n    set hostname \"Büro-FW\"\r\nend\r\n"
+    path = viewer.dir / "fg_config.conf"
+    path.write_bytes(text.encode("utf-16-le"))
+
+    assert gui_app.read_viewer_file(str(path)) == text
+
+
+@pytest.mark.parametrize("data", [
+    b"PK\x03\x04\x00\x00\x00\x08\x00rest!",           # even length, zeros both sides
+    b"\x01\x00\x02\x00\x03\x00\x04\x00\x05\x00\x06\x00",  # 16-bit numbers, not text
+])
+def test_binary_file_of_even_length_is_still_not_text(viewer, data):
+    path = viewer.dir / "backup.bin"
+    path.write_bytes(data)
+
+    assert gui_app.read_viewer_file(str(path)) == gui_app.VIEWER_NOT_TEXT_MESSAGE
+
+
 def test_file_that_is_not_text_gives_a_plain_message(viewer):
     path = viewer.dir / "backup.zip"
     path.write_bytes(b"PK\x03\x04\x00\x00\x00\x08\x00rest")
