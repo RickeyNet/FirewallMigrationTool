@@ -10,6 +10,14 @@ grab_set, topmost/fullscreen, wait_visibility) is ignored. update(),
 update_idletasks(), geometry() and widget queries are untouched, and
 ``state()`` keeps reporting ``'withdrawn'``.
 
+Blocking dialogs fail fast instead of hanging the run or popping up: waiting
+on a window that is still open (``wait_window``, which the app's own modal
+dialogs and ``simpledialog`` use) and opening a native ``messagebox`` /
+``filedialog`` / ``colorchooser`` popup both raise ``UnstubbedDialogError``.
+Because GUI code and Tk callbacks can swallow that error, each one is also
+recorded and the test that caused it is failed afterwards. A test that needs
+such a dialog replaces it (``monkeypatch.setattr``) with a canned answer.
+
 This file is only loaded by pytest, so the application itself is unchanged.
 It lives in the repo root (alongside tests/conftest.py, which pytest also
 loads) so it applies to every test in the repository.
@@ -18,8 +26,28 @@ import pytest
 
 try:
     import tkinter
+    from tkinter import commondialog
 except ImportError:  # Python built without Tk: nothing to guard.
     tkinter = None
+    commondialog = None
+
+
+class UnstubbedDialogError(RuntimeError):
+    """A test reached a blocking dialog without replacing it first."""
+
+
+# One message per blocked dialog since the last per-test check.
+_blocked_dialogs = []
+
+
+def _block(description: str) -> None:
+    message = (
+        f"{description} would block the test run waiting for a person. "
+        "Replace it in the test (for example with monkeypatch.setattr) so it "
+        "returns a canned answer."
+    )
+    _blocked_dialogs.append(message)
+    raise UnstubbedDialogError(message)
 
 # (class, attribute name) -> original attribute, for restoring afterwards.
 _originals = {}
@@ -110,6 +138,28 @@ def _make_wait_visibility(original):
     return wait_visibility
 
 
+def _make_wait_window(original):
+    def wait_window(self, window=None):
+        target = self if window is None else window
+        try:
+            still_open = bool(int(target.winfo_exists()))
+            title = target.winfo_toplevel().title() if still_open else ""
+        except Exception:  # already destroyed: nothing to wait for
+            still_open, title = False, ""
+        if still_open:
+            _block(f"wait_window() on the open dialog {title!r} ({target})")
+        return original(self, window)
+    return wait_window
+
+
+def _make_native_dialog(original):
+    def show(self, **options):
+        merged = dict(getattr(self, "options", None) or {}, **options)
+        kind = f"{type(self).__module__}.{type(self).__name__}"
+        _block(f"The native popup {kind} (title {merged.get('title')!r})")
+    return show
+
+
 def install_tk_window_guard() -> None:
     """Start keeping Tk windows unmapped. Safe to call more than once."""
     if tkinter is None or _originals:
@@ -125,6 +175,9 @@ def install_tk_window_guard() -> None:
     _patch(tkinter.Misc, ("grab_set",), _make_ignored)
     _patch(tkinter.Misc, ("grab_set_global",), _make_ignored)
     _patch(tkinter.Misc, ("wait_visibility",), _make_wait_visibility)
+    _patch(tkinter.Misc, ("wait_window",), _make_wait_window)
+    # messagebox, filedialog and colorchooser all open through this method.
+    _patch(commondialog.Dialog, ("show",), _make_native_dialog)
 
 
 def uninstall_tk_window_guard() -> None:
@@ -145,3 +198,26 @@ def _tk_windows_stay_hidden():
     install_tk_window_guard()
     yield
     uninstall_tk_window_guard()
+
+
+@pytest.fixture
+def blocked_dialogs():
+    """Messages for dialogs blocked so far in this test.
+
+    A test that expects a blocked dialog clears this list once it has checked
+    it; whatever is left fails the test.
+    """
+    return _blocked_dialogs
+
+
+@pytest.fixture(autouse=True)
+def _no_unstubbed_dialogs():
+    """Fail a test that reached a blocking dialog, even if the error raised
+    at the time was swallowed by the code under test or a Tk callback."""
+    _blocked_dialogs.clear()
+    yield
+    if _blocked_dialogs:
+        messages = list(_blocked_dialogs)
+        _blocked_dialogs.clear()
+        pytest.fail("Blocking dialog(s) reached without a stub:\n"
+                    + "\n".join(messages), pytrace=False)
