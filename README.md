@@ -1691,7 +1691,7 @@ This tab deletes imported objects from the target appliance, useful for rollback
 | Option | Description |
 |--------|-------------|
 | **Delete ALL custom objects** | Master checkbox: selects all object types for deletion. |
-| Individual checkboxes | Delete specific object types: Access Rules, Static Routes, Subinterfaces, EtherChannels, Security Zones, Bridge Groups, Service Groups, Service Objects, Address Groups, Address Objects, SNMP Hosts & Users, Physical Interfaces (reset to defaults). |
+| Individual checkboxes | Delete specific object types. The list follows the target platform and shows only what its cleanup can delete. **Cisco FTD:** Access Rules, Static Routes, Subinterfaces, EtherChannels, Security Zones, Bridge Groups, Service Groups, Service Objects, Address Groups, Address Objects, SNMP Hosts & Users, Physical Interfaces (reset to defaults). **Palo Alto PAN-OS:** Security Rules, Static Routes, Zones, Service Groups, Service Objects, Address Groups, Address Objects, Interfaces (deletes VLAN and aggregate interfaces, resets ethernet interfaces). |
 
 #### Flags
 
@@ -1710,7 +1710,7 @@ This tab deletes imported objects from the target appliance, useful for rollback
 4. **Check "Dry run" first** to preview what will be deleted without making changes.
 5. Click **Start Cleanup**.
 6. Enter the **cleanup password** when prompted (see [Cleanup Password Protection](#cleanup-password-protection)).
-7. A confirmation dialog will appear for destructive operations. Review and confirm.
+7. A confirmation dialog lists exactly the object types that will be deleted from the selected target. Review and confirm.
 8. Monitor the output console for progress and results.
 9. Once satisfied with the dry-run output, uncheck "Dry run" and run again to perform the actual deletion.
 

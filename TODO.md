@@ -293,10 +293,15 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
   - Priority: Medium - current state can mislead PAN-OS users into thinking they're
     enabling filters that get ignored.
 
-- [ ] Filter Cleanup tab "What to Delete" checkboxes per target
+- [x] Filter Cleanup tab "What to Delete" checkboxes per target
   - Scope: Same issue as the Import tab - delete-types at `gui_app.py:973-985` include
     FDM-specific items like "Physical Interfaces (reset)". Rebuild per target.
   - Priority: Medium.
+  - Done: `CLEANUP_DELETE_OPTIONS` is now a per-target list (FTD: `ftd_api_cleanup.py`
+    types; PAN-OS: only what `panos_api_cleanup.py` can delete). Each target keeps its
+    own ticks, `build_cleanup_argv()` sends only the selected target's flags, and the
+    confirmation dialog names exactly the types that will be deleted.
+    Tests: `tests/test_gui_cleanup_options.py`.
 
 - [ ] Audit Config Viewer tab for target-specific behavior
   - Scope: Verify whether the Viewer handles YAML (FG), XML (PA), JSON (FTD/PAN-OS

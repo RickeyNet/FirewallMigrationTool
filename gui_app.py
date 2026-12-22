@@ -355,43 +355,151 @@ def _build_window_title(
 # ---------------------------------------------------------------------------
 # Cleanup "What to Delete" options
 # ---------------------------------------------------------------------------
-# One entry per checkbox on the Cleanup tab:
-#   (key, FTD label, FTD flag, PA label, PA flag)
-# A None PA label/flag means panos_api_cleanup.py has no equivalent, so the
-# checkbox is hidden (and unchecked) while the target is Palo Alto PAN-OS.
-# PA's single --delete-interfaces flag both resets ethernet interfaces and
-# deletes aggregate-ethernet configs, so it maps to the interface-reset row.
-CLEANUP_DELETE_OPTIONS = [
-    ("rules", "Access Rules", "--delete-rules",
-     "Security Rules", "--delete-security-rules"),
-    ("routes", "Static Routes", "--delete-routes",
-     "Static Routes", "--delete-static-routes"),
-    ("subinterfaces", "Subinterfaces", "--delete-subinterfaces",
-     None, None),
-    ("etherchannels", "EtherChannels", "--delete-etherchannels",
-     None, None),
-    ("security-zones", "Security Zones", "--delete-security-zones",
-     "Zones", "--delete-zones"),
-    ("bridge-groups", "Bridge Groups", "--delete-bridge-groups",
-     None, None),
-    ("service-groups", "Service Groups", "--delete-service-groups",
-     "Service Groups", "--delete-service-groups"),
-    ("service-objects", "Service Objects", "--delete-service-objects",
-     "Service Objects", "--delete-service-objects"),
-    ("address-groups", "Address Groups", "--delete-address-groups",
-     "Address Groups", "--delete-address-groups"),
-    ("address-objects", "Address Objects", "--delete-address-objects",
-     "Address Objects", "--delete-address-objects"),
-    ("snmp", "SNMP Hosts & Users", "--delete-snmp",
-     None, None),
-    ("reset-physical-interfaces", "Physical Interfaces (reset)",
-     "--reset-physical-interfaces",
-     "Interfaces (reset ethernet, delete aggregates)", "--delete-interfaces"),
-]
+# target platform -> one (key, checkbox label, cleanup CLI flag) per checkbox.
+# Each list holds only what that target's cleanup can delete on its own:
+#   - Cisco FTD: the per-type flags of ftd_api_cleanup.py.
+#   - Palo Alto PAN-OS: the per-type flags of panos_api_cleanup.py. Its single
+#     --delete-interfaces flag deletes VLAN interfaces, VLANs and aggregate
+#     interfaces and resets the ethernet interfaces.
+# A cleanup deletes live firewall configuration, so a target without an entry
+# (e.g. FortiGate) gets no checkboxes and no cleanup command line at all.
+CLEANUP_DELETE_OPTIONS: Dict[str, List[Tuple[str, str, str]]] = {
+    "Cisco FTD": [
+        ("rules", "Access Rules", "--delete-rules"),
+        ("routes", "Static Routes", "--delete-routes"),
+        ("subinterfaces", "Subinterfaces", "--delete-subinterfaces"),
+        ("etherchannels", "EtherChannels", "--delete-etherchannels"),
+        ("security-zones", "Security Zones", "--delete-security-zones"),
+        ("bridge-groups", "Bridge Groups", "--delete-bridge-groups"),
+        ("service-groups", "Service Groups", "--delete-service-groups"),
+        ("service-objects", "Service Objects", "--delete-service-objects"),
+        ("address-groups", "Address Groups", "--delete-address-groups"),
+        ("address-objects", "Address Objects", "--delete-address-objects"),
+        ("snmp", "SNMP Hosts & Users", "--delete-snmp"),
+        ("reset-physical-interfaces", "Physical Interfaces (reset)",
+         "--reset-physical-interfaces"),
+    ],
+    "Palo Alto PAN-OS": [
+        ("security-rules", "Security Rules", "--delete-security-rules"),
+        ("static-routes", "Static Routes", "--delete-static-routes"),
+        ("zones", "Zones", "--delete-zones"),
+        ("service-groups", "Service Groups", "--delete-service-groups"),
+        ("service-objects", "Service Objects", "--delete-service-objects"),
+        ("address-groups", "Address Groups", "--delete-address-groups"),
+        ("address-objects", "Address Objects", "--delete-address-objects"),
+        ("interfaces", "Interfaces (delete VLAN & aggregate, reset ethernet)",
+         "--delete-interfaces"),
+    ],
+}
 
-# key -> CLI flag, per platform (PA values may be None = unsupported).
-CLEANUP_FTD_FLAGS = {key: ftd_flag for key, _fl, ftd_flag, _pl, _pf in CLEANUP_DELETE_OPTIONS}
-CLEANUP_PA_FLAGS = {key: pa_flag for key, _fl, _ff, _pl, pa_flag in CLEANUP_DELETE_OPTIONS}
+# Short device name used in the Cleanup tab's messages.
+CLEANUP_DEVICE_NAMES = {"Cisco FTD": "FTD", "Palo Alto PAN-OS": "PAN-OS"}
+
+
+def cleanup_delete_options(target: str) -> List[Tuple[str, str, str]]:
+    """What-to-Delete checkboxes for *target*: (key, label, flag) tuples.
+
+    Empty when the target has no API cleanup.
+    """
+    return list(CLEANUP_DELETE_OPTIONS.get(target, []))
+
+
+def _own_cleanup_ticks(target: str, ticks: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    """*target*'s own options that are ticked, in checkbox order.
+
+    *ticks* maps a target platform to its {key: ticked} state. Only the given
+    target's entries are read, so ticks kept for another target (or keys this
+    target's cleanup doesn't know) are never acted on.
+    """
+    own = ticks.get(target) or {}
+    return [opt for opt in cleanup_delete_options(target) if own.get(opt[0])]
+
+
+def cleanup_delete_flags(target: str, ticks: Dict[str, Any]) -> List[str]:
+    """Cleanup CLI flags for the ticked What-to-Delete boxes of *target*."""
+    return [flag for _key, _label, flag in _own_cleanup_ticks(target, ticks)]
+
+
+def cleanup_delete_labels(
+    target: str, ticks: Dict[str, Any], delete_all: bool = False,
+) -> List[str]:
+    """Names of the types a cleanup of *target* will delete.
+
+    With *delete_all* that is every type the target's cleanup handles;
+    otherwise exactly the types whose flags cleanup_delete_flags() sends.
+    """
+    if delete_all:
+        return [label for _key, label, _flag in cleanup_delete_options(target)]
+    return [label for _key, label, _flag in _own_cleanup_ticks(target, ticks)]
+
+
+def build_cleanup_argv(
+    target: str,
+    *,
+    host: str,
+    username: str,
+    password: str,
+    model: str = "",
+    workers: str = "",
+    dry_run: bool = False,
+    deploy: bool = False,
+    delete_all: bool = False,
+    ticks: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Command line for *target*'s API cleanup (Cisco FTD or Palo Alto PAN-OS).
+
+    Credential/host values use the --flag=value form so values starting with
+    '-' aren't mistaken for flags by argparse. Each cleanup gets only the
+    options it defines; delete flags come from *target*'s own ticks. Raises
+    ValueError for a target without API cleanup or when nothing is selected,
+    so a destructive run can never be built from another target's settings.
+    """
+    if target not in CLEANUP_DELETE_OPTIONS:
+        raise ValueError(f"API cleanup is not supported for {target}")
+    delete_flags = ["--delete-all"] if delete_all else cleanup_delete_flags(target, ticks or {})
+    if not delete_flags:
+        raise ValueError("nothing selected to delete")
+    argv = [
+        f"--host={host}",
+        f"--username={username or 'admin'}",
+        f"--password={password}",
+    ]
+    if target == "Palo Alto PAN-OS":
+        if dry_run:
+            argv.append("--dry-run")
+        if deploy:
+            argv.append("--commit")
+    else:
+        argv += [
+            "--appliance-model", model,
+            "--workers", workers,
+            "--yes",  # skip CLI interactive prompt (GUI has its own dialog)
+        ]
+        if dry_run:
+            argv.append("--dry-run")
+        if deploy:
+            argv.append("--deploy")
+    argv.extend(delete_flags)
+    return argv
+
+
+def cleanup_confirm_message(
+    target: str, ticks: Dict[str, Any], delete_all: bool = False,
+) -> str:
+    """Confirmation text naming exactly the types the cleanup will delete."""
+    device = CLEANUP_DEVICE_NAMES.get(target, target)
+    labels = cleanup_delete_labels(target, ticks, delete_all)
+    head = (
+        f"This will DELETE ALL custom objects from the {device} device:"
+        if delete_all else
+        f"This will DELETE the following from the {device} device:"
+    )
+    listing = "\n".join(f"  \u2022 {label}" for label in labels)
+    return (
+        f"{head}\n\n{listing}\n\n"
+        "Are you sure you want to proceed?\n\n"
+        "(Use 'Dry run' to preview first)"
+    )
 
 # ---------------------------------------------------------------------------
 # Import "Selective Import" options
@@ -1409,7 +1517,7 @@ class App(tk.Tk):
                 self.cln_model_combo.configure(values=PA_MODEL_LIST)
                 self.cln_model_var.set("pa-440")
                 self.cln_deploy_cb.configure(text="Commit after cleanup")
-                self._update_cleanup_delete_options(is_pa=True)
+                self._update_cleanup_delete_options(self._current_platform)
 
             self._retitle_import_cleanup_tabs("PAN-OS")
 
@@ -1500,7 +1608,7 @@ class App(tk.Tk):
                 self.cln_model_combo.configure(values=FTD_MODEL_LIST)
                 self.cln_model_var.set("ftd-3120")
                 self.cln_deploy_cb.configure(text="Deploy after cleanup")
-                self._update_cleanup_delete_options(is_pa=False)
+                self._update_cleanup_delete_options(self._current_platform)
 
             self._retitle_import_cleanup_tabs("FTD")
 
@@ -2754,21 +2862,15 @@ class App(tk.Tk):
             del_frame, text="Delete ALL custom objects", variable=self.cln_all_var,
         ).grid(row=0, column=0, columnspan=3, sticky=tk.W, padx=6, pady=4)
 
-        # Checkboxes come from the shared CLEANUP_DELETE_OPTIONS catalog so the
-        # labels/flags stay in lock-step with what each cleanup CLI actually
-        # accepts. _update_cleanup_delete_options() retitles/hides them when
-        # the target platform changes.
+        # The per-type checkboxes come from the CLEANUP_DELETE_OPTIONS catalog
+        # of the active target, so the labels/flags stay in lock-step with
+        # what its cleanup CLI accepts. _update_cleanup_delete_options()
+        # rebuilds them when the target platform changes.
+        self._cln_del_frame = ttk.Frame(del_frame)
+        self._cln_del_frame.grid(row=1, column=0, columnspan=3, sticky=tk.W)
+        self._cln_del_vars_by_target = {}
         self.cln_del_vars = {}
-        self.cln_del_checks = {}
-        for i, (key, ftd_label, _ftd_flag, _pa_label, _pa_flag) in enumerate(
-            CLEANUP_DELETE_OPTIONS,
-        ):
-            var = tk.BooleanVar()
-            self.cln_del_vars[key] = var
-            row, col = divmod(i, 3)
-            check = ttk.Checkbutton(del_frame, text=ftd_label, variable=var)
-            check.grid(row=row + 1, column=col, sticky=tk.W, padx=6, pady=2)
-            self.cln_del_checks[key] = check
+        self._update_cleanup_delete_options(self._current_platform)
 
         # Flags
         flag_frame = ttk.Frame(tab)
@@ -2822,26 +2924,40 @@ class App(tk.Tk):
 
         self.cln_output = self._make_output_area(tab)
 
-    def _update_cleanup_delete_options(self, is_pa: bool) -> None:
-        """Retitle / show the What-to-Delete checkboxes for the active target.
+    def _update_cleanup_delete_options(self, target: str) -> None:
+        """Rebuild the What-to-Delete checkboxes for *target*.
 
-        Object types with no PAN-OS cleanup flag are hidden (and unchecked)
-        while the target is Palo Alto, so the GUI can never emit a
-        --delete-* flag panos_api_cleanup.py doesn't define."""
-        if not self._cleanup_enabled:
+        Shows only the types that target's cleanup can delete. Each target
+        keeps its own ticks, and only the shown target's ticks are ever sent.
+        A target without API cleanup (FortiGate) keeps the previous list: its
+        tab is locked, and _run_cleanup() refuses to run for it.
+        """
+        frame = getattr(self, "_cln_del_frame", None)
+        if frame is None:
+            return  # Cleanup tab not built (restricted build) or not built yet
+        options = cleanup_delete_options(target)
+        if not options and self.cln_del_vars:
             return
-        visible = 0
-        for key, ftd_label, _ftd_flag, pa_label, _pa_flag in CLEANUP_DELETE_OPTIONS:
-            check = self.cln_del_checks[key]
-            label = pa_label if is_pa else ftd_label
-            if label is None:
-                self.cln_del_vars[key].set(False)
-                check.grid_remove()
-                continue
-            check.configure(text=label)
-            row, col = divmod(visible, 3)
-            check.grid(row=row + 1, column=col, sticky=tk.W, padx=6, pady=2)
-            visible += 1
+        for child in frame.winfo_children():
+            child.destroy()
+
+        target_vars = self._cln_del_vars_by_target.setdefault(target, {})
+        for i, (key, label, _flag) in enumerate(options):
+            var = target_vars.get(key)
+            if var is None:
+                var = target_vars[key] = tk.BooleanVar()
+            row, col = divmod(i, 3)
+            ttk.Checkbutton(frame, text=label, variable=var).grid(
+                row=row, column=col, sticky=tk.W, padx=6, pady=2,
+            )
+        self.cln_del_vars = target_vars
+
+    def _cleanup_delete_ticks(self) -> Dict[str, Dict[str, bool]]:
+        """Snapshot of every target's What-to-Delete ticks."""
+        return {
+            target: {key: bool(var.get()) for key, var in target_vars.items()}
+            for target, target_vars in self._cln_del_vars_by_target.items()
+        }
 
     # ==================== SNMP TAB ====================
     def _build_snmp_tab(self, notebook: ttk.Notebook) -> None:
@@ -3894,10 +4010,13 @@ class App(tk.Tk):
             put("\u2022  Delete ALL custom objects: ", "bullet")
             put("Master checkbox that selects every object type.\n", "bullet")
             put("\u2022  Individual checkboxes: ", "bullet")
-            put("Delete specific types: Access Rules, Static Routes, Subinterfaces, "
-                "EtherChannels, Security Zones, Bridge Groups, Service Groups, "
-                "Service Objects, Address Groups, Address Objects, SNMP Hosts & "
-                "Users, Physical Interfaces (reset to defaults).\n\n", "bullet")
+            put("Delete specific types. The list follows the target platform "
+                "and shows only what its cleanup can delete.\n", "bullet")
+            for _target, _options in CLEANUP_DELETE_OPTIONS.items():
+                put(f"    {CLEANUP_DEVICE_NAMES.get(_target, _target)}: ", "bullet")
+                put(", ".join(label for _k, label, _f in _options) + ".\n", "bullet")
+            put("Before anything is deleted, a confirmation lists exactly the "
+                "types that will be removed.\n\n", "bullet")
 
             put("Flags\n", "h2")
             put("\u2022  Dry run (preview only): ", "bullet")
@@ -5021,93 +5140,52 @@ class App(tk.Tk):
             messagebox.showerror("Missing Field", f"Please enter the {platform_label} password.")
             return
 
-        # Credential/host values use the --flag=value form so values starting
-        # with '-' aren't mistaken for flags by argparse.
-        if is_pa:
-            argv = [
-                f"--host={host}",
-                f"--username={self.cln_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-            ]
+        # Only the selected target's own ticks count: ticks kept for another
+        # target are never sent and never named in the confirmation.
+        target = self._current_platform
+        ticks = self._cleanup_delete_ticks()
+        delete_all = bool(self.cln_all_var.get())
+        dry_run = bool(self.cln_dry_var.get())
+        if not delete_all and not cleanup_delete_flags(target, ticks):
+            messagebox.showerror(
+                "Nothing Selected",
+                "Please check 'Delete ALL' or select specific object types.",
+            )
+            return
 
-            if self.cln_dry_var.get():
-                argv.append("--dry-run")
-            if self.cln_deploy_var.get():
-                argv.append("--commit")
-
-            if self.cln_all_var.get():
-                argv.append("--delete-all")
-            else:
-                selected = [k for k, v in self.cln_del_vars.items() if v.get()]
-                if not selected:
-                    messagebox.showerror(
-                        "Nothing Selected",
-                        "Please check 'Delete ALL' or select specific object types.",
-                    )
-                    return
-                # Map checkbox keys to the flags panos_api_cleanup.py actually
-                # defines. Keys with no PA flag are hidden/unchecked on the
-                # PAN-OS layout, so None lookups can't happen here - but skip
-                # them defensively anyway.
-                for key in selected:
-                    flag = CLEANUP_PA_FLAGS.get(key)
-                    if flag and flag not in argv:
-                        argv.append(flag)
-
-            # Confirm before destructive cleanup
-            if not self.cln_dry_var.get():
-                if not self._ask_yes_no(
-                    "Confirm Cleanup",
-                    "This will DELETE objects from the PAN-OS device.\n\n"
-                    "Are you sure you want to proceed?\n\n"
-                    "(Use 'Dry run' to preview first)",
-                ):
-                    return
-
-            self._run_in_thread(pa_cleanup_main, argv, self.cln_output, "Cleanup (PAN-OS)")
-        else:
+        workers = ""
+        if not is_pa:
             workers = self._validated_workers(self.cln_workers_var.get())
             if workers is None:
                 return
-            argv = [
-                f"--host={host}",
-                f"--username={self.cln_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-                "--appliance-model", self.cln_model_var.get(),
-                "--workers", workers,
-                "--yes",  # skip CLI interactive prompt (GUI has its own dialog)
-            ]
+        try:
+            argv = build_cleanup_argv(
+                target,
+                host=host,
+                username=self.cln_user_var.get().strip(),
+                password=password,
+                model=self.cln_model_var.get(),
+                workers=workers,
+                dry_run=dry_run,
+                deploy=bool(self.cln_deploy_var.get()),
+                delete_all=delete_all,
+                ticks=ticks,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Cleanup Not Started", str(exc))
+            return
 
-            if self.cln_dry_var.get():
-                argv.append("--dry-run")
-            if self.cln_deploy_var.get():
-                argv.append("--deploy")
+        # Confirm before destructive cleanup, naming what will be deleted
+        if not dry_run:
+            if not self._ask_yes_no(
+                "Confirm Cleanup",
+                cleanup_confirm_message(target, ticks, delete_all),
+            ):
+                return
 
-            if self.cln_all_var.get():
-                argv.append("--delete-all")
-            else:
-                selected = [k for k, v in self.cln_del_vars.items() if v.get()]
-                if not selected:
-                    messagebox.showerror(
-                        "Nothing Selected",
-                        "Please check 'Delete ALL' or select specific object types.",
-                    )
-                    return
-                for key in selected:
-                    flag = CLEANUP_FTD_FLAGS.get(key)
-                    if flag:
-                        argv.append(flag)
-
-            # Confirm before destructive cleanup
-            if not self.cln_dry_var.get():
-                if not self._ask_yes_no(
-                    "Confirm Cleanup",
-                    "This will DELETE objects from the FTD device.\n\n"
-                    "Are you sure you want to proceed?\n\n"
-                    "(Use 'Dry run' to preview first)",
-                ):
-                    return
-
+        if is_pa:
+            self._run_in_thread(pa_cleanup_main, argv, self.cln_output, "Cleanup (PAN-OS)")
+        else:
             self._run_in_thread(cleanup_main, argv, self.cln_output, "Cleanup")
 
 

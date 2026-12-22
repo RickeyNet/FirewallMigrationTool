@@ -171,20 +171,6 @@ def test_stale_or_unknown_ticks_are_ignored():
 # ---------------------------------------------------------------------------
 # The frame itself: rebuilt on a target change, hidden when empty, ticks kept
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def tk_root():
-    # One root for the module: creating several Tk interpreters in a single
-    # process is unreliable on some Python/Tcl builds.
-    tk = gui_app.tk
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no display available for Tk")
-    root.withdraw()  # never shown: no focus, no window on the desktop
-    yield root
-    root.destroy()
-
-
 @pytest.fixture
 def import_tab(tk_root):
     holder = gui_app.ttk.Frame(tk_root)
