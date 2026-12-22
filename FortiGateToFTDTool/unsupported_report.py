@@ -136,6 +136,11 @@ _POLICY_IPV6 = (
     "IPv6 sources and destinations on policies are not converted; the "
     "IPv6 side of those rules is lost.",
 )
+_POLICY_SCHEDULE = (
+    "firewall policy (schedule)",
+    "Policies limited to a schedule other than 'always' are converted "
+    "without it; those rules apply at all times.",
+)
 
 
 def _normalize_key(key: Any) -> str:
@@ -161,6 +166,22 @@ def _is_set(value: Any) -> bool:
     if value is None:
         return False
     return str(value).strip().lower() not in _UNSET_VALUES
+
+
+def _has_time_limit(value: Any) -> bool:
+    """True when a policy's schedule is anything other than ``always``.
+
+    ``always`` is the built-in schedule that never restricts a rule. Every
+    other name, including the built-in ``none`` (never active), is a time
+    restriction the converted rule loses. A policy with no schedule field
+    is not counted.
+    """
+    if isinstance(value, (list, tuple, set)):
+        return any(_has_time_limit(v) for v in value)
+    if value is None or isinstance(value, dict):
+        return False
+    name = str(value).strip().strip("'\"").strip().lower()
+    return bool(name) and name != "always"
 
 
 def _settings_in_use(section: Any, fields: Tuple[str, ...]) -> bool:
@@ -267,5 +288,8 @@ def find_unsupported_sections(fg_config: Any) -> List[Dict[str, Any]]:
         sum(1 for p in policies
             if any(_has_value(p.get(f)) for f in _IPV6_POLICY_FIELDS)),
         _POLICY_IPV6[1])
+    add(_POLICY_SCHEDULE[0],
+        sum(1 for p in policies if _has_time_limit(p.get("schedule"))),
+        _POLICY_SCHEDULE[1])
 
     return report

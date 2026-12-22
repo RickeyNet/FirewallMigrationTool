@@ -88,6 +88,7 @@ firewall_policy:
       action: accept
       nat: disable
       profile-group: strict
+      schedule: workhours
   - 3:
       name: dual_stack
       srcintf: lan
@@ -99,6 +100,7 @@ firewall_policy:
       service: ALL
       action: accept
       nat: enable
+      schedule: all_hours
   - 4:
       name: plain
       srcintf: lan
@@ -108,6 +110,7 @@ firewall_policy:
       service: ALL
       action: accept
       av-profile: ""
+      schedule: always
 """
 
 EXPECTED_COUNTS = {
@@ -133,6 +136,7 @@ EXPECTED_COUNTS = {
     "firewall policy (nat enable)": 2,
     "firewall policy (UTM profiles)": 2,
     "firewall policy (IPv6)": 1,
+    "firewall policy (schedule)": 2,
 }
 
 
@@ -204,6 +208,33 @@ def test_underscore_spelling_of_hyphenated_keys_is_recognized():
         "vpn ipsec phase1-interface": 1,
         "firewall policy (nat enable)": 1,
         "firewall policy (UTM profiles)": 1,
+    }
+
+
+def test_policies_with_a_schedule_other_than_always_are_counted():
+    config = {
+        "firewall_policy": [
+            {1: {"schedule": "always"}},
+            {2: {"schedule": '"Always"'}},
+            {3: {"name": "no schedule field"}},
+            {4: {"schedule": ""}},
+            {5: {"schedule": None}},
+            {6: {"schedule": "workhours"}},
+            {7: {"Schedule": '"lunch break"'}},
+            {8: {"schedule": "none"}},
+            {9: {"schedule": ["after_hours"]}},
+        ],
+    }
+    report = find_unsupported_sections(config)
+    assert _counts(report) == {"firewall policy (schedule)": 4}
+    assert "apply at all times" in report[0]["consequence"]
+
+
+def test_scheduled_policies_are_counted_without_the_schedule_tables():
+    # A policy can name a schedule whose table was not exported.
+    config = {"firewall_policy": {10: {"schedule": "workhours"}}}
+    assert _counts(find_unsupported_sections(config)) == {
+        "firewall policy (schedule)": 1,
     }
 
 
