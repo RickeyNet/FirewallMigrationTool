@@ -1631,6 +1631,8 @@ This tab imports the converted JSON files into the target firewall appliance via
 
 #### Selective Import
 
+The checkbox list follows the selected target. It is shown for a **Cisco FTD** target only: a **Palo Alto PAN-OS** import always pushes every object type, so the section is hidden for that target. Your FTD selections are kept if you switch targets and come back.
+
 By default, all object types are imported. To import only specific types, check one or more boxes:
 
 | Checkbox | What It Imports |
@@ -1655,7 +1657,7 @@ By default, all object types are imported. To import only specific types, check 
 2. Set the **Config Directory** to the folder containing your converted JSON files.
 3. Verify the **JSON Base Name** matches what was used during conversion.
 4. Optionally adjust **Workers** (FTD only) for concurrency tuning.
-5. Optionally check specific object types under **Selective Import**, or leave all unchecked to import everything.
+5. Optionally (FTD only) check specific object types under **Selective Import**, or leave all unchecked to import everything.
 6. Check **Deploy after import** if you want the configuration activated immediately.
 7. Click **Start Import**.
 8. Monitor progress in the output console. The tool reports each object as it is created or skipped (if it already exists).

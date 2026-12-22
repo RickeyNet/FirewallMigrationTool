@@ -394,6 +394,94 @@ CLEANUP_FTD_FLAGS = {key: ftd_flag for key, _fl, ftd_flag, _pl, _pf in CLEANUP_D
 CLEANUP_PA_FLAGS = {key: pa_flag for key, _fl, _ff, _pl, pa_flag in CLEANUP_DELETE_OPTIONS}
 
 # ---------------------------------------------------------------------------
+# Import "Selective Import" options
+# ---------------------------------------------------------------------------
+# target platform -> one (key, checkbox label, importer CLI flag) per checkbox.
+# Each list holds only what that target's importer can import on its own:
+#   - Cisco FTD: the --only-* flags of ftd_api_importer.py.
+#   - Palo Alto PAN-OS: panos_api_importer.py always imports everything (it
+#     defines no per-type flags), so its list is empty.
+# A target with an empty list (or no entry, e.g. FortiGate) supports no
+# selective import and the Import tab hides the whole frame for it.
+SELECTIVE_IMPORT_OPTIONS: Dict[str, List[Tuple[str, str, str]]] = {
+    "Cisco FTD": [
+        ("physical-interfaces", "Physical Interfaces", "--only-physical-interfaces"),
+        ("etherchannels", "EtherChannels", "--only-etherchannels"),
+        ("subinterfaces", "Subinterfaces", "--only-subinterfaces"),
+        ("bridge-groups", "Bridge Groups", "--only-bridge-groups"),
+        ("security-zones", "Security Zones", "--only-security-zones"),
+        ("address-objects", "Address Objects", "--only-address-objects"),
+        ("address-groups", "Address Groups", "--only-address-groups"),
+        ("service-objects", "Service Objects", "--only-service-objects"),
+        ("service-groups", "Service Groups", "--only-service-groups"),
+        ("routes", "Static Routes", "--only-routes"),
+        ("rules", "Access Rules", "--only-rules"),
+    ],
+    "Palo Alto PAN-OS": [],
+}
+
+
+def selective_import_options(target: str) -> List[Tuple[str, str, str]]:
+    """Selective Import checkboxes for *target*: (key, label, flag) tuples.
+
+    Empty when the target's importer supports no selective import.
+    """
+    return list(SELECTIVE_IMPORT_OPTIONS.get(target, []))
+
+
+def selective_import_flags(target: str, ticks: Dict[str, Any]) -> List[str]:
+    """Importer flags for the ticked Selective Import boxes of *target*.
+
+    *ticks* maps a target platform to its {key: ticked} state. Only the given
+    target's own entries are read, in checkbox order, so ticks kept for another
+    target (or keys this target's importer doesn't know) never leak into argv.
+    """
+    own = ticks.get(target) or {}
+    return [flag for key, _label, flag in selective_import_options(target) if own.get(key)]
+
+
+def build_import_argv(
+    target: str,
+    *,
+    host: str,
+    username: str,
+    password: str,
+    base: str,
+    workers: str = "",
+    deploy: bool = False,
+    debug: bool = False,
+    update_existing: bool = True,
+    ticks: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Command line for *target*'s API importer (Cisco FTD or Palo Alto PAN-OS).
+
+    Credential/host values use the --flag=value form so values starting with
+    '-' aren't mistaken for flags by argparse. Each importer gets only the
+    options it defines; selective-import flags come from *target*'s own ticks.
+    """
+    argv = [
+        f"--host={host}",
+        f"--username={username or 'admin'}",
+        f"--password={password}",
+    ]
+    if target == "Palo Alto PAN-OS":
+        argv += ["--input", base]
+        if deploy:
+            argv.append("--commit")
+        if debug:
+            argv.append("--debug")
+    else:
+        argv += ["--base", base, "--workers", workers]
+        if deploy:
+            argv.append("--deploy")
+        if debug:
+            argv.append("--debug")
+        if not update_existing:
+            argv.append("--skip-existing")
+    argv.extend(selective_import_flags(target, ticks or {}))
+    return argv
+
+# ---------------------------------------------------------------------------
 # argv redaction
 # ---------------------------------------------------------------------------
 # Flags whose immediate value is sensitive and must never be echoed to the
@@ -1292,6 +1380,7 @@ class App(tk.Tk):
                 )
                 self.platform_var.set("Cisco FTD")
                 self._current_platform = "Cisco FTD"
+                self._update_selective_import_options(self._current_platform)
                 return
 
             # Update Convert tab - re-enable model combo if a FortiGate
@@ -1417,6 +1506,9 @@ class App(tk.Tk):
 
         self._set_window_title(self._current_source, self._current_platform)
 
+        # Rebuild the Import tab's Selective Import checkboxes for the new
+        # target (hidden when its importer has no selective import).
+        self._update_selective_import_options(self._current_platform)
         # Show/hide the interface-aggregation builder for the new direction.
         self._update_aggregation_visibility()
         # Show/hide the FTD network-module selector for the new target.
@@ -2534,32 +2626,19 @@ class App(tk.Tk):
             tab, text="Selective Import (leave unchecked to import all)", padding=8,
         )
         sel.pack(fill=tk.X, padx=8, pady=4)
+        self._imp_sel_frame = sel
 
-        self.imp_only_vars = {}
-        only_types = [
-            ("Physical Interfaces", "physical-interfaces"),
-            ("EtherChannels", "etherchannels"),
-            ("Subinterfaces", "subinterfaces"),
-            ("Bridge Groups", "bridge-groups"),
-            ("Security Zones", "security-zones"),
-            ("Address Objects", "address-objects"),
-            ("Address Groups", "address-groups"),
-            ("Service Objects", "service-objects"),
-            ("Service Groups", "service-groups"),
-            ("Static Routes", "routes"),
-            ("Access Rules", "rules"),
-        ]
-        for i, (label, key) in enumerate(only_types):
-            var = tk.BooleanVar()
-            self.imp_only_vars[key] = var
-            row, col = divmod(i, 3)
-            ttk.Checkbutton(sel, text=label, variable=var).grid(
-                row=row, column=col, sticky=tk.W, padx=6, pady=2,
-            )
+        # target platform -> {key: BooleanVar}. Kept for the life of the window
+        # so each target's ticks survive switching targets back and forth.
+        self._imp_only_vars_by_target: Dict[str, Dict[str, tk.BooleanVar]] = {}
+        # The current target's vars (what the checkboxes on screen are bound to).
+        self.imp_only_vars: Dict[str, tk.BooleanVar] = {}
 
         # Buttons
         btn_frame = ttk.Frame(tab)
         btn_frame.pack(fill=tk.X, padx=8, pady=4)
+        self._imp_btn_frame = btn_frame
+        self._update_selective_import_options(self._current_platform)
         self.imp_run_btn = ttk.Button(
             btn_frame, text="Start Import", command=self._run_import,
         )
@@ -2582,6 +2661,44 @@ class App(tk.Tk):
         )
 
         self.imp_output = self._make_output_area(tab)
+
+    def _update_selective_import_options(self, target: str) -> None:
+        """Rebuild the Selective Import checkboxes for *target*.
+
+        Shows only the object types that target's importer can import on its
+        own, and hides the whole frame when it supports no selective import
+        (PAN-OS, FortiGate). Each target keeps its own ticks.
+        """
+        sel = getattr(self, "_imp_sel_frame", None)
+        if sel is None:
+            return  # Import tab not built yet
+        for child in sel.winfo_children():
+            child.destroy()
+
+        options = selective_import_options(target)
+        target_vars = self._imp_only_vars_by_target.setdefault(target, {})
+        for i, (key, label, _flag) in enumerate(options):
+            var = target_vars.get(key)
+            if var is None:
+                var = target_vars[key] = tk.BooleanVar()
+            row, col = divmod(i, 3)
+            ttk.Checkbutton(sel, text=label, variable=var).grid(
+                row=row, column=col, sticky=tk.W, padx=6, pady=2,
+            )
+        self.imp_only_vars = target_vars
+
+        if options:
+            if not sel.winfo_manager():
+                sel.pack(fill=tk.X, padx=8, pady=4, before=self._imp_btn_frame)
+        else:
+            sel.pack_forget()
+
+    def _selective_import_ticks(self) -> Dict[str, Dict[str, bool]]:
+        """Snapshot of every target's Selective Import ticks."""
+        return {
+            target: {key: bool(var.get()) for key, var in target_vars.items()}
+            for target, target_vars in self._imp_only_vars_by_target.items()
+        }
 
     # ==================== CLEANUP TAB ====================
     def _build_cleanup_tab(self, notebook: ttk.Notebook) -> None:
@@ -3676,6 +3793,9 @@ class App(tk.Tk):
         put("Prints full API request/response payloads to the console.\n\n", "bullet")
 
         put("Selective Import\n", "h2")
+        put("Shown for a Cisco FTD target only. A Palo Alto PAN-OS import "
+            "always pushes every object type, so the section is hidden for "
+            "that target; your FTD selections are kept if you switch back.\n\n")
         put("By default (no boxes checked), all object types are imported in "
             "dependency order. Check one or more to import only those types:\n\n")
         put("\u2022  Physical Interfaces", "bullet")
@@ -3737,7 +3857,7 @@ class App(tk.Tk):
         put(".\n", "bullet")
         put("2.  Set the Config Directory to your Convert output folder.\n", "bullet")
         put("3.  Verify the JSON Base Name matches the conversion output.\n", "bullet")
-        put("4.  (Optional) Check specific object types for selective import.\n", "bullet")
+        put("4.  (Optional, FTD target) Check specific object types for selective import.\n", "bullet")
         put("5.  (Optional) Check ", "bullet")
         put("Deploy/Commit after import", "bold")
         put(" to activate immediately.\n", "bullet")
@@ -4617,45 +4737,30 @@ class App(tk.Tk):
         base = self.imp_base_var.get().strip() or ("pa_config" if is_pa else "ftd_config")
         full_base = os.path.join(impdir, base) if impdir else base
 
-        # Credential/host values use the --flag=value form so values starting
-        # with '-' aren't mistaken for flags by argparse.
-        if is_pa:
-            argv = [
-                f"--host={host}",
-                f"--username={self.imp_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-                "--input", full_base,
-            ]
-            if self.imp_deploy_var.get():
-                argv.append("--commit")
-            if self.imp_debug_var.get():
-                argv.append("--debug")
+        workers = ""
+        if not is_pa:
+            validated = self._validated_workers(self.imp_workers_var.get())
+            if validated is None:
+                return
+            workers = validated
 
+        # Each importer gets only its own options; selective-import flags come
+        # from the current target's ticks only (see build_import_argv).
+        argv = build_import_argv(
+            self._current_platform,
+            host=host,
+            username=self.imp_user_var.get().strip(),
+            password=password,
+            base=full_base,
+            workers=workers,
+            deploy=self.imp_deploy_var.get(),
+            debug=self.imp_debug_var.get(),
+            update_existing=self.imp_update_existing_var.get(),
+            ticks=self._selective_import_ticks(),
+        )
+        if is_pa:
             self._run_in_thread(pa_import_main, argv, self.imp_output, "Import (PAN-OS)")
         else:
-            workers = self._validated_workers(self.imp_workers_var.get())
-            if workers is None:
-                return
-            argv = [
-                f"--host={host}",
-                f"--username={self.imp_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-                "--base", full_base,
-                "--workers", workers,
-            ]
-
-            if self.imp_deploy_var.get():
-                argv.append("--deploy")
-            if self.imp_debug_var.get():
-                argv.append("--debug")
-            if not self.imp_update_existing_var.get():
-                argv.append("--skip-existing")
-
-            # Selective import flags
-            selected = [k for k, v in self.imp_only_vars.items() if v.get()]
-            for key in selected:
-                argv.append(f"--only-{key}")
-
             self._run_in_thread(import_main, argv, self.imp_output, "Import")
 
     # ------------------------------------------------------------------

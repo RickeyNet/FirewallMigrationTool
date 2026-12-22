@@ -285,7 +285,7 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     respects so the shared run/cancel toggle never re-enables locked buttons.
     The `cln_reset_pw_btn` state is re-derived from `has_custom_password()` on unlock.
 
-- [ ] Filter Import tab "Selective Import" checkboxes per target
+- [x] Filter Import tab "Selective Import" checkboxes per target
   - Scope: Types at `gui_app.py:880-892` (Physical Interfaces, EtherChannels,
     Subinterfaces, Bridge Groups, Security Zones, etc.) are FTD-specific terminology.
     For PAN-OS target, rebuild the list with PAN-OS-relevant types, or hide the
