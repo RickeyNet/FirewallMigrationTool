@@ -4084,16 +4084,34 @@ class App(tk.Tk):
 
         # ----- Overview -----
         put("Overview\n", "h1")
-        put("This tool converts firewall configurations between vendors. Pick a "
-            "source platform and a supported target platform, run a Convert pass "
-            "to produce vendor-ready output, then either Import via API "
-            "(FTD / PAN-OS) or apply the generated CLI file (FortiGate). Each "
-            "phase has its own tab.\n\n")
-
         directions = help_directions()
         help_sources = {s for s, _t in directions}
         help_targets = {t for _s, t in directions}
         fg_target = "FortiGate" in help_targets
+        # Wording for the general lines follows the pairs this build ships,
+        # so a restricted build never reads about a target it does not have.
+        ftd_target = "Cisco FTD" in help_targets
+        pa_target = "Palo Alto PAN-OS" in help_targets
+        _api = [n for n, on in (("FTD", ftd_target), ("PAN-OS", pa_target)) if on]
+        api_target = bool(_api)
+        api_slash = " / ".join(_api)          # "FTD / PAN-OS"
+        api_or = " or ".join(_api)            # "FTD or PAN-OS"
+        api_long = " or ".join(
+            n for n, on in (("Cisco FTD", ftd_target),
+                            ("Palo Alto PAN-OS", pa_target)) if on
+        )
+
+        if api_target and fg_target:
+            deliver = (f"then either Import via API ({api_slash}) or apply "
+                       "the generated CLI file (FortiGate)")
+        elif api_target:
+            deliver = f"then Import via API ({api_slash})"
+        else:
+            deliver = "then apply the generated CLI file on the FortiGate"
+        put("This tool converts firewall configurations between vendors. Pick a "
+            "source platform and a supported target platform, run a Convert pass "
+            f"to produce vendor-ready output, {deliver}. Each "
+            "phase has its own tab.\n\n")
 
         put("Supported Source \u2192 Target Pairs\n", "h2")
         for _text, _tags in help_overview_segments(directions):
@@ -4117,35 +4135,58 @@ class App(tk.Tk):
         put("=" * 70 + "\n\n", "separator")
 
         put("Step 1: Select Source and Target\n", "h2")
-        put("Use the toolbar at the top of the window. The Target dropdown "
-            "auto-narrows based on the Source you pick (e.g., choosing Palo Alto "
-            "as source locks Target to FortiGate).\n\n")
+        if len(directions) == 1:
+            put("Use the toolbar at the top of the window. This build converts "
+                f"{help_direction_title(*directions[0])} only.\n\n")
+        elif ("Palo Alto", "FortiGate") in directions:
+            put("Use the toolbar at the top of the window. The Target dropdown "
+                "auto-narrows based on the Source you pick (e.g., choosing Palo Alto "
+                "as source locks Target to FortiGate).\n\n")
+        else:
+            put("Use the toolbar at the top of the window. The Target dropdown "
+                "auto-narrows based on the Source you pick.\n\n")
 
         put("Step 2: Convert\n", "h2")
-        put("Run the Convert tab to produce JSON files (FTD / PAN-OS targets) "
-            "or a .conf file (FortiGate target).\n\n")
+        if api_target and fg_target:
+            put(f"Run the Convert tab to produce JSON files ({api_slash} targets) "
+                "or a .conf file (FortiGate target).\n\n")
+        elif api_target:
+            put("Run the Convert tab to produce JSON files.\n\n")
+        else:
+            put("Run the Convert tab to produce a .conf file.\n\n")
 
         put("Step 3: Deliver to the Target Device\n", "h2")
-        put("\u2022  ", "bullet")
-        put("FTD or PAN-OS target: ", "bold")
-        put("use the Import tab to push via API.\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("FortiGate target: ", "bold")
-        put("apply the generated .conf on the FortiGate yourself (CLI paste, "
-            "or Restore where the direction's section says it works). "
-            "No Import tab is used.\n\n", "bullet")
+        if api_target:
+            put("\u2022  ", "bullet")
+            put(f"{api_or} target: ", "bold")
+            put("use the Import tab to push via API.\n" if fg_target
+                else "use the Import tab to push via API.\n\n", "bullet")
+        if fg_target:
+            put("\u2022  ", "bullet")
+            put("FortiGate target: ", "bold")
+            put("apply the generated .conf on the FortiGate yourself (CLI paste, "
+                "or Restore where the direction's section says it works). "
+                "No Import tab is used.\n\n", "bullet")
 
         put("Step 4: Verify\n", "h2")
         put("Use the ", "")
         put("Config Viewer", "bold")
-        put(" tab to browse JSON output. (Not used for FortiGate .conf output.)\n\n", "")
+        if api_target and fg_target:
+            put(" tab to browse JSON output. (Not used for FortiGate .conf output.)\n\n", "")
+        elif api_target:
+            put(" tab to browse JSON output.\n\n", "")
+        else:
+            put(" tab to browse the converted output.\n\n", "")
 
         if self._cleanup_enabled:
             put("Step 5: Rollback if Needed\n", "h2")
             put("Use the ", "")
             put("Cleanup", "bold")
-            put(" tab to delete imported objects from FTD or PAN-OS. (Not available "
-                "when the target is FortiGate.)\n\n", "")
+            if api_target and fg_target:
+                put(f" tab to delete imported objects from {api_or}. (Not available "
+                    "when the target is FortiGate.)\n\n", "")
+            else:
+                put(f" tab to delete imported objects from {api_or or 'the target'}.\n\n", "")
 
         put(f"Step {6 if self._cleanup_enabled else 5}: Configure SNMP "
             "Monitoring (FTD targets only)\n", "h2")
@@ -4213,36 +4254,53 @@ class App(tk.Tk):
         put("Where generated files are saved. Auto-set to the input file's "
             "folder when you browse.\n", "bullet")
         put("\u2022  Output Base Name: ", "bullet")
-        put("Prefix for output files. Defaults: ", "bullet")
-        put("ftd_config", "code")
-        put(" (FTD target), ", "bullet")
-        put("pa_config", "code")
-        put(" (PAN-OS target), ", "bullet")
-        put("fg_config", "code")
-        put(" (FortiGate target).\n", "bullet")
+        _bases = [
+            (base, label) for base, label, on in (
+                ("ftd_config", "FTD target", ftd_target),
+                ("pa_config", "PAN-OS target", pa_target),
+                ("fg_config", "FortiGate target", fg_target),
+            ) if on
+        ]
+        if len(_bases) == 1:
+            put("Prefix for output files. Default: ", "bullet")
+            put(_bases[0][0], "code")
+            put(".\n", "bullet")
+        else:
+            put("Prefix for output files. Defaults: ", "bullet")
+            for _i, (_base, _label) in enumerate(_bases):
+                put(_base, "code")
+                put(f" ({_label})" + (".\n" if _i == len(_bases) - 1 else ", "),
+                    "bullet")
         put("\u2022  Target Model: ", "bullet")
-        put("Hardware model for the target appliance - controls interface "
-            "port mapping and port count. Not applicable when the target is "
-            "FortiGate.\n", "bullet")
+        if fg_target:
+            put("Hardware model for the target appliance - controls interface "
+                "port mapping and port count. Not applicable when the target is "
+                "FortiGate.\n", "bullet")
+        else:
+            put("Hardware model for the target appliance - controls interface "
+                "port mapping and port count.\n", "bullet")
         for _text, _tags in help_shared_field_segments(directions):
             put(_text, *_tags)
         put("\u2022  Pretty-print JSON output: ", "bullet")
         put("Formats JSON with indentation. Enabled by default.\n\n", "bullet")
 
         put("Output Format\n", "h2")
-        put("\u2022  ", "bullet")
-        put("FTD or PAN-OS target: ", "bold")
-        put("multiple JSON files (e.g. ", "bullet")
-        put("{base}_address_objects.json", "code")
-        put(", ", "bullet")
-        put("{base}_access_rules.json", "code")
-        put(") consumed by the Import tab.\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("FortiGate target: ", "bold")
-        put("a single ", "bullet")
-        put("{base}.conf", "code")
-        put(" CLI file you apply on the FortiGate yourself - how depends on "
-            "the direction, see its section below.\n\n", "bullet")
+        if api_target:
+            put("\u2022  ", "bullet")
+            put(f"{api_or} target: ", "bold")
+            put("multiple JSON files (e.g. ", "bullet")
+            put("{base}_address_objects.json", "code")
+            put(", ", "bullet")
+            put("{base}_access_rules.json", "code")
+            put(") consumed by the Import tab.\n" if fg_target
+                else ") consumed by the Import tab.\n\n", "bullet")
+        if fg_target:
+            put("\u2022  ", "bullet")
+            put("FortiGate target: ", "bold")
+            put("a single ", "bullet")
+            put("{base}.conf", "code")
+            put(" CLI file you apply on the FortiGate yourself - how depends on "
+                "the direction, see its section below.\n\n", "bullet")
 
         put("Automatic VLAN Conflict Resolution (FortiGate \u2192 FTD)\n", "h2")
         put("FortiGate allows VLAN interfaces on different parents to share a "
@@ -4258,24 +4316,32 @@ class App(tk.Tk):
         put("[remapped from VLAN N]", "code")
         put("), and counted in the conversion summary.\n\n", "bullet")
 
-        put("Interface Aggregation Scale-Up (FortiGate \u2192 FTD / Palo Alto)\n", "h2")
+        fg_pa = ("FortiGate", "Palo Alto PAN-OS") in directions
+        put("Interface Aggregation Scale-Up (FortiGate \u2192 FTD / Palo Alto)\n"
+            if fg_pa else
+            "Interface Aggregation Scale-Up (FortiGate \u2192 FTD)\n", "h2")
         put("Optional. Lets you add bandwidth and redundancy on the target side "
             "during conversion - grow an existing aggregate, or turn a plain "
             "physical interface into one. The ", "")
         put("Interface Aggregation", "bold")
-        put(" panel appears on the Convert tab for FortiGate \u2192 FTD and "
-            "FortiGate \u2192 Palo Alto migrations. Leave it empty to migrate "
-            "interfaces 1:1 (default).\n\n", "")
-        put("On Palo Alto the same controls map to PAN-OS equivalents: a "
-            "Port-Channel becomes an ", "")
-        put("aggregate-ethernet", "italic")
-        put(" (LACP) interface, and a Bridge Group becomes a Layer-2 ", "")
-        put("VLAN", "italic")
-        put(" whose member ports are bridged and whose IP lives on a ", "")
-        put("vlan.N", "code")
-        put(" interface (the SVI). Port names use the PAN-OS form (", "")
-        put("ethernet1/5", "code")
-        put(").\n\n", "")
+        if fg_pa:
+            put(" panel appears on the Convert tab for FortiGate \u2192 FTD and "
+                "FortiGate \u2192 Palo Alto migrations. Leave it empty to migrate "
+                "interfaces 1:1 (default).\n\n", "")
+            put("On Palo Alto the same controls map to PAN-OS equivalents: a "
+                "Port-Channel becomes an ", "")
+            put("aggregate-ethernet", "italic")
+            put(" (LACP) interface, and a Bridge Group becomes a Layer-2 ", "")
+            put("VLAN", "italic")
+            put(" whose member ports are bridged and whose IP lives on a ", "")
+            put("vlan.N", "code")
+            put(" interface (the SVI). Port names use the PAN-OS form (", "")
+            put("ethernet1/5", "code")
+            put(").\n\n", "")
+        else:
+            put(" panel appears on the Convert tab for FortiGate \u2192 FTD "
+                "migrations. Leave it empty to migrate "
+                "interfaces 1:1 (default).\n\n", "")
         put("To use it, click ", "")
         put("+ Add Interface", "bold")
         put(" to add a row, then for each row:\n\n", "")
@@ -4358,10 +4424,13 @@ class App(tk.Tk):
         # ----- Import Tab -----
         put("Tab 2: Import\n", "h1")
         put("=" * 70 + "\n\n", "separator")
-        put("Pushes the converted JSON files to a Cisco FTD or Palo Alto PAN-OS "
-            "appliance via its management API. ", "")
-        put("Disabled when the target is FortiGate", "warning")
-        put(" - apply the generated .conf on the FortiGate instead.\n\n", "")
+        put(f"Pushes the converted JSON files to a {api_long or 'target'} "
+            "appliance via its management API. " if fg_target else
+            f"Pushes the converted JSON files to a {api_long or 'target'} "
+            "appliance via its management API.\n\n", "")
+        if fg_target:
+            put("Disabled when the target is FortiGate", "warning")
+            put(" - apply the generated .conf on the FortiGate instead.\n\n", "")
 
         put("Connection Fields\n", "h2")
         put("\u2022  Host / IP: ", "bullet")
@@ -4377,8 +4446,11 @@ class App(tk.Tk):
         put("\u2022  JSON Base Name: ", "bullet")
         put("Must match the base name used during conversion.\n", "bullet")
         put("\u2022  Workers: ", "bullet")
-        put("Concurrent API threads (1-32, default 6). FTD only; disabled "
-            "for PAN-OS.\n", "bullet")
+        if pa_target:
+            put("Concurrent API threads (1-32, default 6). FTD only; disabled "
+                "for PAN-OS.\n", "bullet")
+        else:
+            put("Concurrent API threads (1-32, default 6).\n", "bullet")
         put("\u2022  Deploy / Commit after import: ", "bullet")
         put("Activate the configuration on the appliance after import "
             "completes.\n", "bullet")
@@ -4386,9 +4458,10 @@ class App(tk.Tk):
         put("Prints full API request/response payloads to the console.\n\n", "bullet")
 
         put("Selective Import\n", "h2")
-        put("Shown for a Cisco FTD target only. A Palo Alto PAN-OS import "
-            "always pushes every object type, so the section is hidden for "
-            "that target; your FTD selections are kept if you switch back.\n\n")
+        if pa_target:
+            put("Shown for a Cisco FTD target only. A Palo Alto PAN-OS import "
+                "always pushes every object type, so the section is hidden for "
+                "that target; your FTD selections are kept if you switch back.\n\n")
         put("By default (no boxes checked), all object types are imported in "
             "dependency order. Check one or more to import only those types:\n\n")
         put("\u2022  Physical Interfaces", "bullet")
@@ -4428,20 +4501,26 @@ class App(tk.Tk):
             "CLI flag ", "bullet")
         put("--skip-existing", "code")
         put(".\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Palo Alto PAN-OS target: ", "bold")
-        put("the XML API ", "bullet")
-        put("set", "code")
-        put(" action natively merges into existing entries, so re-running an "
-            "import keeps existing objects in sync without an explicit update "
-            "step.\n", "bullet")
+        if pa_target:
+            put("\u2022  ", "bullet")
+            put("Palo Alto PAN-OS target: ", "bold")
+            put("the XML API ", "bullet")
+            put("set", "code")
+            put(" action natively merges into existing entries, so re-running an "
+                "import keeps existing objects in sync without an explicit update "
+                "step.\n", "bullet")
         put("\u2022  ", "bullet")
         put("Physical interfaces (FTD): ", "bold")
         put("always PUT - they pre-exist on the device.\n\n", "bullet")
         put("Tip: ", "tip")
-        put("Imports are safe to re-run. Existing objects are updated in place "
-            "(FTD) or merged (PAN-OS) rather than skipped, so the target stays "
-            "in sync with your source config.\n\n")
+        if pa_target:
+            put("Imports are safe to re-run. Existing objects are updated in place "
+                "(FTD) or merged (PAN-OS) rather than skipped, so the target stays "
+                "in sync with your source config.\n\n")
+        else:
+            put("Imports are safe to re-run. Existing objects are updated in place "
+                "rather than skipped, so the target stays "
+                "in sync with your source config.\n\n")
 
         put("How to Run\n", "h2")
         put("1.  Enter ", "bullet")
@@ -4465,9 +4544,16 @@ class App(tk.Tk):
         if self._cleanup_enabled:
             put("Tab 3: Cleanup / Rollback\n", "h1")
             put("=" * 70 + "\n\n", "separator")
-            put("Deletes imported objects from a Cisco FTD or PAN-OS appliance. ", "")
-            put("Disabled when the target is FortiGate", "warning")
-            put(".\n\n", "")
+            _cln = " or ".join(
+                n for n, on in (("Cisco FTD", ftd_target), ("PAN-OS", pa_target))
+                if on
+            ) or "target"
+            if fg_target:
+                put(f"Deletes imported objects from a {_cln} appliance. ", "")
+                put("Disabled when the target is FortiGate", "warning")
+                put(".\n\n", "")
+            else:
+                put(f"Deletes imported objects from a {_cln} appliance.\n\n", "")
             put("Cleanup Password: ", "warning")
             put("Cleanup is gated by a password to prevent accidental destructive "
                 "runs. The first time you use Cleanup, enter the built-in default "
@@ -4493,6 +4579,8 @@ class App(tk.Tk):
             put("Delete specific types. The list follows the target platform "
                 "and shows only what its cleanup can delete.\n", "bullet")
             for _target, _options in CLEANUP_DELETE_OPTIONS.items():
+                if _target not in help_targets:
+                    continue
                 put(f"    {CLEANUP_DEVICE_NAMES.get(_target, _target)}: ", "bullet")
                 put(", ".join(label for _k, label, _f in _options) + ".\n", "bullet")
             put("Before anything is deleted, a confirmation lists exactly the "
@@ -4618,20 +4706,33 @@ class App(tk.Tk):
         # ----- Config Viewer Tab -----
         put(f"Tab {viewer_tab_num}: Config Viewer\n", "h1")
         put("=" * 70 + "\n\n", "separator")
+        _outputs = " and ".join(
+            o for o, on in ((f"{api_slash} JSON output", api_target),
+                            ("FortiGate .conf output", fg_target)) if on
+        )
+        _inputs = [
+            label for src, label in (
+                ("FortiGate", "FortiGate YAML"), ("Palo Alto", "Palo Alto XML"),
+                ("Cisco ASA", "Cisco ASA"), ("Cisco FTD", "FTD JSON"),
+            ) if src in help_sources
+        ]
+        _inputs_text = (
+            ", ".join(_inputs[:-1]) + " or " + _inputs[-1]
+            if len(_inputs) > 1 else "".join(_inputs)
+        )
         put("Browse and search the converted files without leaving the "
-            "application: FTD / PAN-OS JSON output and FortiGate .conf output. "
-            "Open File... shows any single text file, such as a FortiGate YAML, "
-            "Palo Alto XML, Cisco ASA or FTD JSON source file.\n\n")
+            f"application: {_outputs}. "
+            "Open File... shows any single text file, such as a "
+            f"{_inputs_text} source file.\n\n")
 
         put("How to Use\n", "h2")
         put("1.  Set the Config Directory to the folder with your converted files. "
             "Starting a conversion fills in the folder and base name for you.\n", "bullet")
         put("2.  Enter the JSON Base Name (e.g., ", "bullet")
-        put("ftd_config", "code")
-        put(" or ", "bullet")
-        put("pa_config", "code")
-        put(" or ", "bullet")
-        put("fg_config", "code")
+        for _i, (_base, _label) in enumerate(_bases):
+            if _i:
+                put(" or ", "bullet")
+            put(_base, "code")
         put(").\n", "bullet")
         put("3.  Click ", "bullet")
         put("Load Files", "bold")
