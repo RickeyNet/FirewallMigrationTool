@@ -609,9 +609,6 @@ def follow_default_base(var: Any, name: str) -> None:
     if var is not None and var.get().strip() in DEFAULT_OUTPUT_BASES:
         var.set(name)
 
-# Convert tab input-field label for each source platform. File inputs follow
-# one pattern, "<Source> Config (<format>):". A Cisco FTD source read over the
-# live API takes a host instead of a file, so it keeps its own wording.
 # Top-level keys the Cisco FTD JSON config file may hold - the same list as
 # _SECTIONS in CiscoFTDToFortiGateTool/ftd_file_reader.py (a test keeps the
 # two in step). Each holds a list, or an FDM page {"items": [...]}.
@@ -627,6 +624,9 @@ FTD_FILE_HINT = (
     "saved from FTDReader.read_all() - see Help"
 )
 
+# Convert tab input-field label for each source platform. File inputs follow
+# one pattern, "<Source> Config (<format>):". A Cisco FTD source read over the
+# live API takes a host instead of a file, so it keeps its own wording.
 FTD_API_INPUT = "Cisco FTD (live API)"
 CONVERT_INPUT_LABELS = {
     "FortiGate": "FortiGate Config (YAML):",
