@@ -78,6 +78,7 @@ try:
     from policy_converter import PolicyConverter
     from route_converter import RouteConverter
     from interface_converter import InterfaceConverter, FTD_MODELS, get_network_modules
+    from unsupported_report import find_unsupported_sections
 except ImportError as e:
     print("\n" + "="*60)
     print("ERROR: Missing converter module files!")
@@ -91,7 +92,8 @@ except ImportError as e:
     print("  5. policy_converter.py")
     print("  6. route_converter.py")
     print("  7. interface_converter.py")
-    print("  8. fortigate_converter.py (this file)")
+    print("  8. unsupported_report.py")
+    print("  9. fortigate_converter.py (this file)")
     print("\n" + "="*60)
     raise
 
@@ -241,6 +243,48 @@ def build_conversion_metadata(args: argparse.Namespace) -> dict:
         "ha_port": ha_port_val,
         "schema_version": 1
     }
+
+
+def collect_not_converted(fg_config: object) -> list:
+    """
+    List the sections of the parsed FortiGate config that are not converted.
+
+    A problem while building the list must never fail a conversion that
+    otherwise succeeded, so any error is reported as a warning and treated
+    as "nothing found".
+
+    Args:
+        fg_config: The parsed FortiGate YAML.
+
+    Returns:
+        List of {"section", "count", "consequence"} dicts (empty when nothing
+        unsupported was found).
+    """
+    try:
+        return find_unsupported_sections(fg_config)
+    except Exception as e:  # report only; never change the conversion result
+        print(f"[WARNING] Could not check for unsupported sections: {e}")
+        return []
+
+
+def print_not_converted(not_converted: list) -> None:
+    """
+    Print the 'NOT CONVERTED' block. Prints nothing when the list is empty.
+
+    Args:
+        not_converted: Result of collect_not_converted().
+    """
+    if not not_converted:
+        return
+    print("\n" + "="*60)
+    print("NOT CONVERTED")
+    print("="*60)
+    print("These parts of the FortiGate configuration are NOT carried over")
+    print("to the FTD. Rebuild them by hand before relying on the result.")
+    for item in not_converted:
+        print(f"\n  - {item['section']}: {item['count']}")
+        print(f"      {item['consequence']}")
+    print("\n" + "="*60)
 
 
 def write_json_file(path: str, data: object, pretty: bool = False) -> None:
@@ -905,6 +949,9 @@ Supported FTD Models:
 
         total_failures = sum(len(v) for v in conversion_failures.values())
 
+        # Sections present in the source config that this tool does not convert
+        not_converted = collect_not_converted(fg_config)
+
         summary = {
             "conversion_summary": {
                 "interfaces": {
@@ -939,7 +986,8 @@ Supported FTD Models:
                 },
                 "total_failures": total_failures
             },
-            "conversion_failures": conversion_failures
+            "conversion_failures": conversion_failures,
+            "not_converted": not_converted
         }
         write_json_file(summary_output, summary, pretty=True)
         print(f"[OK] Summary saved to: {summary_output}")
@@ -987,6 +1035,9 @@ Supported FTD Models:
     print("\nThis order ensures referenced objects exist before importing")
     print("objects that reference them.")
     print("\n" + "="*60)
+
+    # Last, so it is the final thing on screen. Silent when nothing was found.
+    print_not_converted(not_converted)
 
     return 0
 

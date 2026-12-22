@@ -78,7 +78,7 @@ This checklist tracks technical debt, performance hardening, and usability impro
     - Importer and cleanup use shared constants/helpers
   - Benefit: Fewer drift bugs when tweaking platform behavior.
 
-- [~] Standardize operator UX/logging
+- [x] Standardize operator UX/logging
   - Scope:
     - Normalize statuses to `OK | SKIP | FAIL`
     - Ensure threaded progress output flushes consistently
@@ -90,8 +90,8 @@ This checklist tracks technical debt, performance hardening, and usability impro
     - Added `--json-report` to both importer and cleanup CLIs with machine-readable summaries.
     - Fixed `import_access_rules` `[Success!]` -> `[OK]`.
     - Fixed `authenticate()` `FAIL` -> `[FAIL]` with brackets.
-  - Remaining:
-    - Add configurable `--verbose` levels and gate non-essential output by verbosity.
+    - Added `-q/--quiet` and repeatable `-v/--verbose` to the importer; all of its output goes through one level-aware helper (default output unchanged).
+    - Added the same `-q/--quiet` and `-v/--verbose` options to the FTD cleanup script; the level helper now lives in `FortiGateToFTDTool/common.py` and both scripts share it. Quiet keeps every `[FAIL]` line and each "deleted / failed" summary.
   - Acceptance:
     - Consistent message format across importer/cleanup
     - Machine-readable summary output option
@@ -264,7 +264,11 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     `if self.conv_output_var.get().strip() in DEFAULT_OUTPUT_BASES`. Custom names
     typed by the user now survive any number of source/target changes.
 
-- [ ] Make Input Config label wording consistent across sources
+- [x] Make Input Config label wording consistent across sources
+  - Done: File inputs now read `"<Source> Config (<format>):"` - "FortiGate
+    Config (YAML):", "Cisco ASA Config (Text):", "Palo Alto Config (XML):",
+    "Cisco FTD Config (JSON):" - and FTD API mode keeps "FTD Host / IP:". All
+    come from one `CONVERT_INPUT_LABELS` dictionary via `_convert_input_label()`.
   - Scope: Current labels mix format, generic, and connection wording:
     "Input YAML:" (FG), "Input Config:" (ASA), "Input XML:" (PA),
     "FTD Config JSON:" (FTD file mode), "FTD Host / IP:" (FTD API mode).
@@ -281,7 +285,7 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     respects so the shared run/cancel toggle never re-enables locked buttons.
     The `cln_reset_pw_btn` state is re-derived from `has_custom_password()` on unlock.
 
-- [ ] Filter Import tab "Selective Import" checkboxes per target
+- [x] Filter Import tab "Selective Import" checkboxes per target
   - Scope: Types at `gui_app.py:880-892` (Physical Interfaces, EtherChannels,
     Subinterfaces, Bridge Groups, Security Zones, etc.) are FTD-specific terminology.
     For PAN-OS target, rebuild the list with PAN-OS-relevant types, or hide the
@@ -289,30 +293,49 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
   - Priority: Medium - current state can mislead PAN-OS users into thinking they're
     enabling filters that get ignored.
 
-- [ ] Filter Cleanup tab "What to Delete" checkboxes per target
+- [x] Filter Cleanup tab "What to Delete" checkboxes per target
   - Scope: Same issue as the Import tab - delete-types at `gui_app.py:973-985` include
     FDM-specific items like "Physical Interfaces (reset)". Rebuild per target.
   - Priority: Medium.
+  - Done: `CLEANUP_DELETE_OPTIONS` is now a per-target list (FTD: `ftd_api_cleanup.py`
+    types; PAN-OS: only what `panos_api_cleanup.py` can delete). Each target keeps its
+    own ticks, `build_cleanup_argv()` sends only the selected target's flags, and the
+    confirmation dialog names exactly the types that will be deleted.
+    Tests: `tests/test_gui_cleanup_options.py`.
 
-- [ ] Audit Config Viewer tab for target-specific behavior
+- [x] Audit Config Viewer tab for target-specific behavior
   - Scope: Verify whether the Viewer handles YAML (FG), XML (PA), JSON (FTD/PAN-OS
     exports) appropriately, or hide/disable the tab for unsupported targets.
   - Priority: Medium - unknown impact until audited.
+  - Done: Audited in `docs/config-viewer-audit.md` and the failures fixed. The Viewer
+    lists FortiGate `.conf` output, an "Open File..." button shows any single text file
+    (YAML, XML, ASA text, FTD JSON exports), files in any encoding display, the base
+    name follows the chosen target and the last conversion, and base names are matched
+    as plain text. Tests: `tests/test_gui_config_viewer.py`.
 
-- [ ] Update Help tab to reflect FTD-username repurposing and new source/target pairs
+- [x] Update Help tab to reflect FTD-username repurposing and new source/target pairs
+  - Done: The Convert field is described as "HA Port (optional) / FTD Username" with both
+    jobs. Help gained a Palo Alto → FortiGate and a Cisco FTD → FortiGate section (input
+    needed, what is and is not converted, how to apply the output), and its list of pairs,
+    input fields and sections follow the build profile (`help_directions()`).
+    Tests: `tests/test_gui_help_directions.py`.
   - Scope: Help text at `gui_app.py:1391-1394` describes "HA Port (optional):" as
     "FTD only" for HA purposes. With the v1.6.1 label fix, that field also serves as
     FTD username when Cisco FTD is the source. Also expand the Help content to cover
     the Palo Alto → FortiGate and Cisco FTD → FortiGate pipelines (added in v1.5.0 / v1.6.0).
   - Priority: Medium.
 
-- [ ] Simplify the window-title template
+- [x] Simplify the window-title template
   - Scope: Seven hardcoded title strings across `_on_platform_change` branches.
     Replace with a single template: `f"Firewall Migration Tool - {source} → {target} v{APP_VERSION}"`.
   - Benefit: Fewer bespoke strings, consistent formatting, one place to change wording.
   - Priority: Low.
 
-- [ ] Tooltip / helper text for the "Use JSON config file instead of live FDM API" toggle
+- [x] Tooltip / helper text for the "Use JSON config file instead of live FDM API" toggle
+  - Done: A dim one-line hint (`FTD_FILE_HINT`) sits under the checkbox and is
+    shown and hidden with it. The Help tab's Convert section gained a matching
+    paragraph listing the section keys `ftd_file_reader.py` reads.
+    Tests: `tests/test_gui_ftd_file_hint.py`.
   - Scope: Checkbox has no context for where a user would obtain the JSON export.
     Add a short hint line ("Exported via `curl` from FDM `/api/fdm/v6/object` …" or
     a pointer to docs).
@@ -408,9 +431,12 @@ supported direction (FG->FTD, FG->PA, ASA->PA, FTD->FG, PA->FG) where applicable
 
 ### Tier 4 - Migration quality & safety (high leverage)
 
-- [ ] Pre-flight validation + diff
+- [~] Pre-flight validation + diff
   - Scope: Parse source and report exactly what will / will not convert BEFORE pushing;
     per-object source->target diff. Builds on the existing `verify` skill at config level.
+  - Partly done: FortiGate conversions list the source sections that were NOT CONVERTED
+    (console, `*_summary.json`, and a warning dialog in the GUI when the conversion ends).
+  - Remaining: the per-object source->target diff.
   - Priority: High - de-risks every other migration.
 
 - [ ] Rollback / snapshot

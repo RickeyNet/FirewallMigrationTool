@@ -21,9 +21,10 @@ WHAT THIS SCRIPT DOES:
     4. Imports port objects
     5. Imports port groups
     6. Imports static routes
-    7. Imports access rules
-    8. Deploys the configuration changes
-    9. Provides detailed progress and error reporting
+    7. Imports NAT rules (object NAT, then manual NAT)
+    8. Imports access rules
+    9. Deploys the configuration changes
+    10. Provides detailed progress and error reporting
 
 HOW TO RUN:
     python ftd_api_importer.py --host 192.168.1.1 --username admin --password YourPassword
@@ -42,16 +43,31 @@ import argparse
 import sys
 import time
 import getpass
+import os
 import urllib3
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 from concurrency_utils import run_with_retry, run_indexed_thread_pool
 from platform_profiles import is_ftd_1000, is_ftd_3100
 from ftd_api_base import FTDBaseClient
+from common import (  # noqa: F401  (re-exported for callers and tests)
+    QUIET, NORMAL, VERBOSE, DEBUG, set_verbosity, get_verbosity,
+    out as _out, out_request,
+)
 
 
 # Disable SSL warnings for self-signed certificates
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+# Output verbosity: every message this script prints goes through _out() with
+# one of the levels below (shared with ftd_api_cleanup.py, see common.py).
+
+
+def _out_result(result: Any) -> None:
+    """At -v, show what the API returned for an item (object id or message)."""
+    if result is not None and result != "":
+        _out(VERBOSE, f"      result: {result}", flush=True)
 
 
 class FTDAPIClient(FTDBaseClient):
@@ -78,6 +94,8 @@ class FTDAPIClient(FTDBaseClient):
                              Defaults to True so existing objects are always brought in sync.
         """
         super().__init__(host, username, password, verify_ssl)
+        # At -v, report every API request (method, URL, status, time taken).
+        self.session.hooks["response"].append(self._log_request_hook)
         self.update_existing = update_existing
         self._stats_lock = threading.Lock()
 
@@ -91,6 +109,9 @@ class FTDAPIClient(FTDBaseClient):
         self._bridge_group_cache = {}            # BVI/BridgeGroup name -> {id: xxx, .}  (NO hardwareName)
         self._network_object_cache = {}          # object_name -> {id: xxx, .}
         self._caches_populated = False
+        # Subinterface logical name -> object; None until first needed
+        self._subinterface_name_cache: Optional[Dict[str, Dict[str, Any]]] = None
+        self._nat_container_ids: Dict[str, str] = {}   # "object" / "manual" -> container id
 
 
         # Track individual failed items for the failure summary report
@@ -128,6 +149,10 @@ class FTDAPIClient(FTDBaseClient):
             "routes_updated": 0,
             "routes_failed": 0,
             "routes_skipped": 0,
+            "nat_rules_created": 0,
+            "nat_rules_updated": 0,
+            "nat_rules_failed": 0,
+            "nat_rules_skipped": 0,
             "rules_created": 0,
             "rules_updated": 0,
             "rules_failed": 0,
@@ -148,6 +173,11 @@ class FTDAPIClient(FTDBaseClient):
             "bridge_groups_failed": 0,
             "bridge_groups_skipped": 0
         }
+
+    @staticmethod
+    def _log_request_hook(response: Any, *args: Any, **kwargs: Any) -> None:
+        """Response hook: print one line per API request at -v and above."""
+        out_request(response)
 
     def record_stat(self, key: str) -> None:
         """Thread-safe increment for statistics counters."""
@@ -541,7 +571,7 @@ class FTDAPIClient(FTDBaseClient):
         if self._caches_populated:
             return
         
-        print("  Prefetching interface references...")
+        _out(NORMAL, "  Prefetching interface references...")
 
         # Fetch all physical interfaces (paginated)
         endpoint = f"{self.base_url}/devices/default/interfaces"
@@ -555,9 +585,9 @@ class FTDAPIClient(FTDBaseClient):
                 hardware_name = intf.get('hardwareName', '')
                 if hardware_name:
                     self._physical_interface_cache[hardware_name] = intf
-            print(f"    Cached {len(self._physical_interface_cache)} physical interfaces")
+            _out(NORMAL, f"    Cached {len(self._physical_interface_cache)} physical interfaces")
         else:
-            print(f"    Warning: Failed to cache physical interfaces: {interfaces}")
+            _out(NORMAL, f"    Warning: Failed to cache physical interfaces: {interfaces}")
 
         # Fetch all etherchannels (paginated)
         endpoint = f"{self.base_url}/devices/default/etherchannelinterfaces"
@@ -567,9 +597,9 @@ class FTDAPIClient(FTDBaseClient):
                 hardware_name = ec.get('hardwareName', '')
                 if hardware_name:
                     self._etherchannel_cache[hardware_name] = ec
-            print(f"    Cached {len(self._etherchannel_cache)} etherchannels")
+            _out(NORMAL, f"    Cached {len(self._etherchannel_cache)} etherchannels")
         else:
-            print(f"    Warning: Failed to cache etherchannels: {etherchannels}")
+            _out(NORMAL, f"    Warning: Failed to cache etherchannels: {etherchannels}")
 
         # Fetch all bridge-group interfaces (these often do NOT have hardwareName)
         endpoint = f"{self.base_url}/devices/default/bridgegroupinterfaces"
@@ -579,9 +609,9 @@ class FTDAPIClient(FTDBaseClient):
                 bg_name = (bg.get("name") or "").strip()
                 if bg_name:
                     self._bridge_group_cache[bg_name] = bg
-            print(f"    Cached {len(self._bridge_group_cache)} bridge groups")
+            _out(NORMAL, f"    Cached {len(self._bridge_group_cache)} bridge groups")
         else:
-            print(f"    Warning: Failed to cache bridge groups: {bgs}")
+            _out(NORMAL, f"    Warning: Failed to cache bridge groups: {bgs}")
 
         self._caches_populated = True
 
@@ -598,12 +628,12 @@ class FTDAPIClient(FTDBaseClient):
             # Already populated
             return
         
-        print("  Prefetching network object references...")
+        _out(NORMAL, "  Prefetching network object references...")
 
         endpoint = f"{self.base_url}/object/networks"
         ok, items = self.get_paged_items(endpoint, page_limit=200, timeout=60)
         if not ok or not isinstance(items, list):
-            print(f"    Warning: Failed to cache network objects: {items}")
+            _out(NORMAL, f"    Warning: Failed to cache network objects: {items}")
             return
 
         # Cache each object by name
@@ -612,7 +642,7 @@ class FTDAPIClient(FTDBaseClient):
             if obj_name:
                 self._network_object_cache[obj_name] = obj
 
-        print(f"    Cached {len(self._network_object_cache)} network objects")
+        _out(NORMAL, f"    Cached {len(self._network_object_cache)} network objects")
     
     def get_cached_physical_interface(self, hardware_name: str) -> Tuple[bool, Union[Dict[str, Any], str, None]]:
         """
@@ -665,14 +695,14 @@ class FTDAPIClient(FTDBaseClient):
         Returns:
             None
         """
-        print("  Fetching existing physical interfaces from FTD for update detection...")
+        _out(NORMAL, "  Fetching existing physical interfaces from FTD for update detection...")
         endpoint = f"{self.base_url}/devices/default/interfaces"
 
         self._physical_interface_cache.clear()
 
         ok, items = self.get_paged_items(endpoint, page_limit=200)
         if not ok or not isinstance(items, list):
-            print(f"[WARN] Could not fetch interfaces list: {items}")
+            _out(NORMAL, f"[WARN] Could not fetch interfaces list: {items}")
             return
 
         for intf in items:
@@ -684,7 +714,7 @@ class FTDAPIClient(FTDBaseClient):
             if hw:
                 self._physical_interface_cache[hw] = intf
 
-        print(f"    Cached {len(self._physical_interface_cache)} existing physical interfaces")
+        _out(NORMAL, f"    Cached {len(self._physical_interface_cache)} existing physical interfaces")
 
     def clear_caches(self) -> None:
         """Clear all reference caches."""
@@ -692,6 +722,8 @@ class FTDAPIClient(FTDBaseClient):
         self._etherchannel_cache.clear()
         self._bridge_group_cache.clear()
         self._network_object_cache.clear()
+        self._nat_container_ids.clear()
+        self._subinterface_name_cache = None
         self._caches_populated = False
 
     def create_network_object(self, obj: Dict, track_stats: bool = True) -> Tuple[bool, Optional[str]]:
@@ -889,6 +921,212 @@ class FTDAPIClient(FTDBaseClient):
         endpoint = f"{self.base_url}/devices/default/routing/virtualrouters/{vr_id}/staticrouteentries"
         return self._create_api_object(endpoint, cast(Dict[str, Any], resolved_route), "routes")
     
+    # ------------------------------------------------------------------
+    # NAT rules (docs/design/nat-conversion.md, sections 5 and 9.1)
+    # ------------------------------------------------------------------
+    # kind -> (container list path, rule collection name, rule "type")
+    _NAT_KINDS = {
+        "object": ("/policy/objectnatpolicies", "objectnatrules", "objectnatrule"),
+        "manual": ("/policy/manualnatpolicies", "manualnatrules", "manualnatrule"),
+    }
+    # Reference fields of a NAT rule payload, by what they point at.
+    _NAT_INTERFACE_FIELDS = ("sourceInterface", "destinationInterface")
+    _NAT_NETWORK_FIELDS = (
+        "originalNetwork", "translatedNetwork",
+        "originalSource", "translatedSource",
+        "originalDestination", "translatedDestination",
+    )
+    _NAT_PORT_FIELDS = (
+        "originalPort", "translatedPort",
+        "originalSourcePort", "translatedSourcePort",
+        "originalDestinationPort", "translatedDestinationPort",
+    )
+    _NAT_PORT_ENDPOINTS = {
+        "tcpportobject": "/object/tcpports",
+        "udpportobject": "/object/udpports",
+    }
+
+    def get_nat_container_id(self, kind: str) -> Tuple[bool, str]:
+        """
+        Return the id of the NAT rule container new rules are posted to.
+
+        The id is read from the device (never hard-coded) and cached.
+
+        NOT VERIFIED ON A DEVICE: Cisco's API reference does not give the
+        names or the number of the manual NAT containers. A "before auto NAT"
+        and an "after auto NAT" container are expected; source NAT rules
+        belong in the after-auto one so a host with a static NAT keeps its
+        own address outbound. Until a device's API Explorer has been checked,
+        the after-auto container is recognised by "after" in its name. When
+        no name says "after", the choice is a guess (the last container whose
+        name does not say "before", else the last listed) and a warning names
+        the containers found and the one used, so the guess never passes
+        unseen. With -v the container used is always named.
+
+        Args:
+            kind: "object" or "manual"
+
+        Returns:
+            Tuple of (success: bool, container id or error message)
+        """
+        cached = self._nat_container_ids.get(kind)
+        if cached:
+            return True, cached
+
+        list_path = self._NAT_KINDS[kind][0]
+        ok, items = self.get_paged_items(f"{self.base_url}{list_path}")
+        if not ok or not isinstance(items, list):
+            return False, f"Could not list {kind} NAT containers: {items}"
+        containers = [c for c in items if isinstance(c, dict) and c.get("id")]
+        if not containers:
+            return False, f"No {kind} NAT container found on the device"
+
+        chosen = containers[0]
+        if kind == "manual":
+            if len(containers) == 1:
+                _out(QUIET, "  Warning: the device has a single manual NAT container; "
+                            "source NAT rules are evaluated before object NAT rules")
+            else:
+                def label(c: Dict[str, Any]) -> str:
+                    return str(c.get("name") or c["id"])
+
+                after = [c for c in containers if "after" in str(c.get("name", "")).lower()]
+                if after:
+                    chosen = after[0]
+                    _out(VERBOSE, f"  Manual NAT container used for source NAT rules: {label(chosen)}")
+                else:
+                    not_before = [c for c in containers
+                                  if "before" not in str(c.get("name", "")).lower()]
+                    chosen = (not_before or containers)[-1]
+                    found = ", ".join(label(c) for c in containers)
+                    _out(QUIET, "  Warning: no manual NAT container is named as the \"after auto NAT\" "
+                                f"one (found: {found}). Source NAT rules go to \"{label(chosen)}\"; "
+                                "check on the device that they sit after the auto NAT rules")
+
+        self._nat_container_ids[kind] = str(chosen["id"])
+        return True, self._nat_container_ids[kind]
+
+    @staticmethod
+    def _nat_reference(obj: Dict[str, Any], ref_type: Optional[str] = None) -> Dict[str, Any]:
+        """Minimal reference (id, version, name, type) to an existing FDM object."""
+        return {
+            "version": obj.get("version"),
+            "name": obj.get("name"),
+            "id": obj.get("id"),
+            "type": ref_type or obj.get("type"),
+        }
+
+    def _resolve_nat_network(self, ref: Dict[str, Any]) -> Tuple[bool, Union[Dict[str, Any], str]]:
+        """Resolve a network object / network group reference of a NAT rule."""
+        name = str(ref.get("name") or "")
+        if ref.get("type") == "networkobjectgroup":
+            found, obj = self.find_object_by_name(f"{self.base_url}/object/networkgroups", name)
+            label = "network group"
+        else:
+            found, obj = self.get_network_object_by_name(name)
+            label = "network object"
+        if found and isinstance(obj, dict) and obj.get("id"):
+            return True, self._nat_reference(obj, str(ref.get("type") or "networkobject"))
+        return False, f"Could not resolve {label}: {name}"
+
+    def resolve_nat_references(self, rule: Dict) -> Tuple[bool, Union[Dict[str, Any], str]]:
+        """
+        Resolve all object references in a NAT rule to include IDs and versions.
+
+        The converter writes references as ``{"name": ..., "type": ...}``; the
+        API requires id and version too. An unresolved reference fails this
+        rule only.
+
+        Args:
+            rule: objectnatrule / manualnatrule payload with minimal references
+
+        Returns:
+            Tuple of (success: bool, resolved rule dict or error message)
+        """
+        resolved = dict(rule)
+
+        for field in self._NAT_INTERFACE_FIELDS:
+            ref = rule.get(field)
+            if not isinstance(ref, dict):
+                continue
+            hardware_name = ref.get("hardwareName")
+            if hardware_name:
+                found, intf = self.get_interface_by_hardware_name(str(hardware_name))
+                shown = hardware_name
+            else:
+                shown = ref.get("name")
+                found, intf = self.get_interface_by_name(str(shown or ""), iface_type=ref.get("type"))
+            if not (found and isinstance(intf, dict) and intf.get("id")):
+                return False, f"Could not resolve interface: {shown}"
+            intf_ref = self._nat_reference(intf)
+            if intf.get("hardwareName"):
+                intf_ref["hardwareName"] = intf.get("hardwareName")
+            resolved[field] = intf_ref
+
+        for field in self._NAT_NETWORK_FIELDS:
+            ref = rule.get(field)
+            if not isinstance(ref, dict):
+                continue
+            found, net_ref = self._resolve_nat_network(ref)
+            if not found:
+                return False, str(net_ref)
+            resolved[field] = net_ref
+
+        for field in self._NAT_PORT_FIELDS:
+            ref = rule.get(field)
+            if not isinstance(ref, dict):
+                continue
+            port_path = self._NAT_PORT_ENDPOINTS.get(str(ref.get("type")))
+            if not port_path:
+                return False, f"Unsupported port object type for {field}: {ref.get('type')}"
+            name = str(ref.get("name") or "")
+            found, port = self.find_object_by_name(f"{self.base_url}{port_path}", name)
+            if not (found and isinstance(port, dict) and port.get("id")):
+                return False, f"Could not resolve port object: {name}"
+            resolved[field] = self._nat_reference(port, str(ref.get("type")))
+
+        pat_options = rule.get("patOptions")
+        if isinstance(pat_options, dict) and isinstance(pat_options.get("patPoolAddress"), dict):
+            found, net_ref = self._resolve_nat_network(pat_options["patPoolAddress"])
+            if not found:
+                return False, str(net_ref)
+            resolved["patOptions"] = dict(pat_options, patPoolAddress=net_ref)
+
+        return True, resolved
+
+    def create_nat_rule(self, rule: Dict, kind: str) -> Tuple[bool, Optional[str]]:
+        """
+        Create one NAT rule in its container on the FTD.
+
+        Args:
+            rule: objectnatrule / manualnatrule payload (minimal references)
+            kind: "object" or "manual"
+
+        Returns:
+            Tuple of (success: bool, object_id: str or error message)
+        """
+        success, container_id = self.get_nat_container_id(kind)
+        if not success:
+            self.record_stat("nat_rules_failed")
+            return False, container_id
+
+        success, resolved_rule = self.resolve_nat_references(rule)
+        if not success:
+            self.record_stat("nat_rules_failed")
+            return False, f"Failed to resolve references: {resolved_rule}"
+
+        list_path, collection, _rule_type = self._NAT_KINDS[kind]
+        endpoint = f"{self.base_url}{list_path}/{container_id}/{collection}"
+        return self._create_api_object(endpoint, cast(Dict[str, Any], resolved_rule), "nat_rules")
+
+    def create_object_nat_rule(self, rule: Dict) -> Tuple[bool, Optional[str]]:
+        """Create an object (auto) NAT rule: static VIPs and port forwards."""
+        return self.create_nat_rule(rule, "object")
+
+    def create_manual_nat_rule(self, rule: Dict) -> Tuple[bool, Optional[str]]:
+        """Create a manual NAT rule: source NAT from policies."""
+        return self.create_nat_rule(rule, "manual")
+
     def create_access_rule(self, rule: Dict) -> Tuple[bool, Optional[str]]:
         """
         Create an access rule (firewall policy) in FTD.
@@ -942,7 +1180,49 @@ class FTDAPIClient(FTDBaseClient):
         if bg:
             return True, bg
 
+        # 4) Subinterfaces are listed only under their parent interface
+        sub = self._subinterfaces_by_name().get(search)
+        if sub:
+            return True, sub
+
         return False, f"Interface {search} not found"
+
+    def _subinterfaces_by_name(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Subinterfaces of every cached physical interface and EtherChannel,
+        keyed by logical name.
+
+        Fetched on first use (one request per parent) and kept for the run.
+        If any parent's list cannot be read, the result is not kept, so the
+        next lookup tries again instead of trusting a partial list.
+        """
+        if self._subinterface_name_cache is not None:
+            return self._subinterface_name_cache
+
+        found: Dict[str, Dict[str, Any]] = {}
+        complete = True
+        parents = (
+            ("interfaces", self._physical_interface_cache),
+            ("etherchannelinterfaces", self._etherchannel_cache),
+        )
+        for path, cache in parents:
+            for parent in list(cache.values()):
+                parent_id = parent.get("id")
+                if not parent_id:
+                    continue
+                endpoint = f"{self.base_url}/devices/default/{path}/{parent_id}/subinterfaces"
+                ok, subs = self.get_paged_items(endpoint, page_limit=100)
+                if not ok or not isinstance(subs, list):
+                    complete = False
+                    continue
+                for sub in subs:
+                    sub_name = (sub.get("name") or "").strip()
+                    if sub_name:
+                        found.setdefault(sub_name, sub)
+
+        if complete:
+            self._subinterface_name_cache = found
+        return found
 
 
     def get_physical_interface(self, hardware_name: str) -> Tuple[bool, Union[Dict[str, Any], str]]:
@@ -1148,21 +1428,21 @@ class FTDAPIClient(FTDBaseClient):
         # we need to change it to routed mode first
         if is_switchport:
             if self.debug:
-                print(f"\n      [DEBUG] Interface {hardware_name} switchport details:")
-                print(f"              Mode: {current_mode}")
-                print(f"              SwitchPortMode: {existing.get('switchPortMode')}")
-                print(f"              Has VLAN config: {existing.get('vlanId') is not None}")
+                _out(NORMAL, f"\n      [DEBUG] Interface {hardware_name} switchport details:")
+                _out(NORMAL, f"              Mode: {current_mode}")
+                _out(NORMAL, f"              SwitchPortMode: {existing.get('switchPortMode')}")
+                _out(NORMAL, f"              Has VLAN config: {existing.get('vlanId') is not None}")
             
-            print(f"\n      [INFO] {hardware_name} is in switchport mode, converting to routed mode...", end=" ")
+            _out(NORMAL, f"      [INFO] {hardware_name} is in switchport mode, converting to routed mode...", fresh_line=True, end=" ")
             
             convert_success, convert_msg = self._convert_switchport_to_routed(existing)
             if not convert_success:
                 self.record_stat("physical_interfaces_failed")
                 if self.debug:
-                    print(f"\n      [DEBUG] Conversion failure details: {convert_msg}")
+                    _out(NORMAL, f"\n      [DEBUG] Conversion failure details: {convert_msg}")
                 return False, f"Failed to convert from switchport: {convert_msg}"
             
-            print("[OK]")
+            _out(NORMAL, "[OK]")
             
             # Re-fetch the interface after mode change to get updated version
             success, existing = self.get_physical_interface(hardware_name)
@@ -1261,7 +1541,7 @@ class FTDAPIClient(FTDBaseClient):
             update_payload['name'] = ''
             cts_fields_changed = self._disable_cts_settings_for_member_prep(update_payload)
             if self.debug and cts_fields_changed > 0:
-                print(f"\n      [DEBUG] Cleared/disabled {cts_fields_changed} CTS-related field(s) on {hardware_name}")
+                _out(NORMAL, f"\n      [DEBUG] Cleared/disabled {cts_fields_changed} CTS-related field(s) on {hardware_name}")
 
         
         # Remove switchport-specific fields if present (they're not valid in routed mode)
@@ -1407,27 +1687,27 @@ class FTDAPIClient(FTDBaseClient):
         parent_is_etherchannel = parent_hardware.lower().startswith('port-channel')
         
         if self.debug:
-            print("\n      [DEBUG] Parent interface lookup:")
-            print(f"              Hardware name: {parent_hardware}")
-            print(f"              Type: {'EtherChannel' if parent_is_etherchannel else 'Physical'}")
+            _out(NORMAL, "\n      [DEBUG] Parent interface lookup:")
+            _out(NORMAL, f"              Hardware name: {parent_hardware}")
+            _out(NORMAL, f"              Type: {'EtherChannel' if parent_is_etherchannel else 'Physical'}")
         
         # USE CACHED LOOKUPS for performance
         if parent_is_etherchannel:
             # Try to find it as an etherchannel (from cache)
             success, parent_intf = self.get_cached_etherchannel(parent_hardware)
             if self.debug and not success:
-                print("              Result: EtherChannel not found in cache")
+                _out(NORMAL, "              Result: EtherChannel not found in cache")
         else:
             # Try to find it as a physical interface (from cache)
             success, parent_intf = self.get_cached_physical_interface(parent_hardware)
             if self.debug and not success:
-                print("              Result: Physical interface not found in cache")
+                _out(NORMAL, "              Result: Physical interface not found in cache")
         
         if not success:
             # Parent interface not found - skip
             self.record_stat("subinterfaces_skipped")
             if self.debug:
-                print("              Skipping subinterface creation (parent not available)")
+                _out(NORMAL, "              Skipping subinterface creation (parent not available)")
             return True, f"SKIPPED: Parent interface {parent_hardware} not found"
 
         if not isinstance(parent_intf, dict):
@@ -1435,7 +1715,7 @@ class FTDAPIClient(FTDBaseClient):
             return False, f"Resolved parent interface is invalid: {parent_intf}"
         
         if self.debug:
-            print(f"              Found: {parent_intf.get('name')} (ID: {parent_intf.get('id')})")
+            _out(NORMAL, f"              Found: {parent_intf.get('name')} (ID: {parent_intf.get('id')})")
         
         parent_id = parent_intf.get('id')
         if not parent_id:
@@ -1503,7 +1783,7 @@ class FTDAPIClient(FTDBaseClient):
 
         # Print debug info
         if self.debug:
-            print(f"\n      [DEBUG] Subinterface payload: {subintf_payload}")
+            _out(NORMAL, f"\n      [DEBUG] Subinterface payload: {subintf_payload}")
 
         # DIFFERENT ENDPOINTS for physical vs etherchannel parents
         if parent_is_etherchannel:
@@ -1514,8 +1794,8 @@ class FTDAPIClient(FTDBaseClient):
             endpoint = f"{self.base_url}/devices/default/interfaces/{parent_id}/subinterfaces"
         
         if self.debug:
-            print(f"      [DEBUG] Endpoint: {endpoint}")
-            print(f"      [DEBUG] Parent type: {'EtherChannel' if parent_is_etherchannel else 'Physical'}")
+            _out(NORMAL, f"      [DEBUG] Endpoint: {endpoint}")
+            _out(NORMAL, f"      [DEBUG] Parent type: {'EtherChannel' if parent_is_etherchannel else 'Physical'}")
         
         try:
             response = self.session.post(endpoint, json=subintf_payload, timeout=30)
@@ -1603,7 +1883,7 @@ class FTDAPIClient(FTDBaseClient):
                         if member_speed_type in {'DETECT_SFP', 'SFP_DETECT'}:
                             is_sfp_member = True
                 else:
-                    print(f"    Warning: Could not resolve member {hardware_name}")
+                    _out(NORMAL, f"    Warning: Could not resolve member {hardware_name}", fresh_line=True)
             intf['memberInterfaces'] = resolved_members
 
             # Fail outright when members were requested but NONE resolved -
@@ -1724,12 +2004,12 @@ class FTDAPIClient(FTDBaseClient):
                     
                     if self.debug:
                         current_mode = existing.get('mode')
-                        print(f"\n      [DEBUG] Resolved member: {hardware_name} -> ID {existing.get('id')} (mode: {current_mode})")
+                        _out(NORMAL, f"\n      [DEBUG] Resolved member: {hardware_name} -> ID {existing.get('id')} (mode: {current_mode})")
                 else:
                     # Member interface not found - this is a problem
-                    print(f"\n      [WARNING] Could not resolve member {hardware_name}")
+                    _out(NORMAL, f"      [WARNING] Could not resolve member {hardware_name}", fresh_line=True)
                     if self.debug:
-                        print(f"                Error: {existing}")
+                        _out(NORMAL, f"                Error: {existing}")
             
             # Update the interface config with resolved member IDs
             # Use "selectedInterfaces" for bridge groups (API requirement)
@@ -1740,9 +2020,9 @@ class FTDAPIClient(FTDBaseClient):
                 return False, "No valid member interfaces found (all members failed to resolve)"
         
         if self.debug:
-            print("\n      [DEBUG] Bridge group payload:")
-            print(f"                Name: {intf.get('name')}")
-            print(f"                Members: {len(intf.get('selectedInterfaces', []))}")
+            _out(NORMAL, "\n      [DEBUG] Bridge group payload:")
+            _out(NORMAL, f"                Name: {intf.get('name')}")
+            _out(NORMAL, f"                Members: {len(intf.get('selectedInterfaces', []))}")
         
         try:
             response = self.session.post(endpoint, json=intf, timeout=30)
@@ -1809,15 +2089,15 @@ class FTDAPIClient(FTDBaseClient):
                         })
                     else:
                         if self.debug:
-                            print(f"\n      [DEBUG] Interface not found: {hardware_name}")
+                            _out(NORMAL, f"\n      [DEBUG] Interface not found: {hardware_name}")
             
             if resolved_interfaces:
                 zone_payload["interfaces"] = resolved_interfaces
         
         if self.debug:
-            print("\n      [DEBUG] Creating security zone:")
-            print(f"              Name: {zone_payload.get('name')}")
-            print(f"              Interfaces: {len(zone_payload.get('interfaces', []))}")
+            _out(NORMAL, "\n      [DEBUG] Creating security zone:")
+            _out(NORMAL, f"              Name: {zone_payload.get('name')}")
+            _out(NORMAL, f"              Interfaces: {len(zone_payload.get('interfaces', []))}")
         
         try:
             response = self.session.post(endpoint, json=zone_payload, timeout=30)
@@ -1881,9 +2161,9 @@ class FTDAPIClient(FTDBaseClient):
         Returns:
             True if deployment completed successfully, False otherwise
         """
-        print(f"\n{'='*60}")
-        print("Deploying configuration changes...")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Deploying configuration changes...")
+        _out(QUIET, f"{'='*60}")
 
         endpoint = f"{self.base_url}/operational/deploy"
 
@@ -1891,96 +2171,101 @@ class FTDAPIClient(FTDBaseClient):
             response = self.session.post(endpoint, json={}, timeout=30)
 
             if response.status_code in [200, 201, 202]:
-                print("  Deployment initiated successfully")
-                print("  Note: Deployment may take several minutes to complete")
+                _out(NORMAL, "  Deployment initiated successfully")
+                _out(NORMAL, "  Note: Deployment may take several minutes to complete")
                 # Poll the deployment task until it finishes (shared poller
                 # in FTDBaseClient).
                 return self.start_and_wait_deployment(response)
             else:
-                print(f"FAIL Deployment failed: {response.status_code}")
-                print(f"  Response: {self._extract_error_message(response)}")
+                _out(QUIET, f"FAIL Deployment failed: {response.status_code}")
+                _out(QUIET, f"  Response: {self._extract_error_message(response)}")
                 return False
 
         except requests.exceptions.RequestException as e:
-            print(f"FAIL Deployment error: {e}")
+            _out(QUIET, f"FAIL Deployment error: {e}")
             return False
     
     def print_statistics(self) -> None:
         """
         Print a summary of import statistics.
         """
-        print(f"\n{'='*60}")
-        print("IMPORT STATISTICS")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "IMPORT STATISTICS")
         if self.update_existing:
-            print("  (Update-existing mode enabled)")
-        print(f"{'='*60}")
-        print("\nPhysical Interfaces:")
-        print(f"  Updated: {self.stats['physical_interfaces_updated']}")
-        print(f"  Skipped: {self.stats['physical_interfaces_skipped']}")
-        print(f"  Failed:  {self.stats['physical_interfaces_failed']}")
-        print("\nEtherChannels:")
-        print(f"  Created: {self.stats['etherchannels_created']}")
-        print(f"  Updated: {self.stats['etherchannels_updated']}")
-        print(f"  Skipped: {self.stats['etherchannels_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['etherchannels_failed']}")
-        print("\nBridge Groups:")
-        print(f"  Created: {self.stats['bridge_groups_created']}")
-        print(f"  Updated: {self.stats['bridge_groups_updated']}")
-        print(f"  Skipped: {self.stats['bridge_groups_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['bridge_groups_failed']}")
-        print("\nSubinterfaces:")
-        print(f"  Created: {self.stats['subinterfaces_created']}")
-        print(f"  Updated: {self.stats['subinterfaces_updated']}")
-        print(f"  Skipped: {self.stats['subinterfaces_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['subinterfaces_failed']}")
-        print("\nSecurity Zones:")
-        print(f"  Created: {self.stats['security_zones_created']}")
-        print(f"  Updated: {self.stats['security_zones_updated']}")
-        print(f"  Skipped: {self.stats['security_zones_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['security_zones_failed']}")
-        print("\nAddress Objects:")
-        print(f"  Created: {self.stats['address_objects_created']}")
-        print(f"  Updated: {self.stats['address_objects_updated']}")
-        print(f"  Skipped: {self.stats['address_objects_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['address_objects_failed']}")
-        print("\nAddress Groups:")
-        print(f"  Created: {self.stats['address_groups_created']}")
-        print(f"  Updated: {self.stats['address_groups_updated']}")
-        print(f"  Skipped: {self.stats['address_groups_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['address_groups_failed']}")
-        print("\nPort Objects:")
-        print(f"  Created: {self.stats['port_objects_created']}")
-        print(f"  Updated: {self.stats['port_objects_updated']}")
-        print(f"  Skipped: {self.stats['port_objects_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['port_objects_failed']}")
-        print("\nPort Groups:")
-        print(f"  Created: {self.stats['port_groups_created']}")
-        print(f"  Updated: {self.stats['port_groups_updated']}")
-        print(f"  Skipped: {self.stats['port_groups_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['port_groups_failed']}")
-        print("\nStatic Routes:")
-        print(f"  Created: {self.stats['routes_created']}")
-        print(f"  Updated: {self.stats['routes_updated']}")
-        print(f"  Skipped: {self.stats['routes_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['routes_failed']}")
-        print("\nAccess Rules:")
-        print(f"  Created: {self.stats['rules_created']}")
-        print(f"  Updated: {self.stats['rules_updated']}")
-        print(f"  Skipped: {self.stats['rules_skipped']} (already exist)")
-        print(f"  Failed:  {self.stats['rules_failed']}")
+            _out(QUIET, "  (Update-existing mode enabled)")
+        _out(QUIET, f"{'='*60}")
+        _out(QUIET, "\nPhysical Interfaces:")
+        _out(QUIET, f"  Updated: {self.stats['physical_interfaces_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['physical_interfaces_skipped']}")
+        _out(QUIET, f"  Failed:  {self.stats['physical_interfaces_failed']}")
+        _out(QUIET, "\nEtherChannels:")
+        _out(QUIET, f"  Created: {self.stats['etherchannels_created']}")
+        _out(QUIET, f"  Updated: {self.stats['etherchannels_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['etherchannels_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['etherchannels_failed']}")
+        _out(QUIET, "\nBridge Groups:")
+        _out(QUIET, f"  Created: {self.stats['bridge_groups_created']}")
+        _out(QUIET, f"  Updated: {self.stats['bridge_groups_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['bridge_groups_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['bridge_groups_failed']}")
+        _out(QUIET, "\nSubinterfaces:")
+        _out(QUIET, f"  Created: {self.stats['subinterfaces_created']}")
+        _out(QUIET, f"  Updated: {self.stats['subinterfaces_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['subinterfaces_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['subinterfaces_failed']}")
+        _out(QUIET, "\nSecurity Zones:")
+        _out(QUIET, f"  Created: {self.stats['security_zones_created']}")
+        _out(QUIET, f"  Updated: {self.stats['security_zones_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['security_zones_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['security_zones_failed']}")
+        _out(QUIET, "\nAddress Objects:")
+        _out(QUIET, f"  Created: {self.stats['address_objects_created']}")
+        _out(QUIET, f"  Updated: {self.stats['address_objects_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['address_objects_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['address_objects_failed']}")
+        _out(QUIET, "\nAddress Groups:")
+        _out(QUIET, f"  Created: {self.stats['address_groups_created']}")
+        _out(QUIET, f"  Updated: {self.stats['address_groups_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['address_groups_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['address_groups_failed']}")
+        _out(QUIET, "\nPort Objects:")
+        _out(QUIET, f"  Created: {self.stats['port_objects_created']}")
+        _out(QUIET, f"  Updated: {self.stats['port_objects_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['port_objects_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['port_objects_failed']}")
+        _out(QUIET, "\nPort Groups:")
+        _out(QUIET, f"  Created: {self.stats['port_groups_created']}")
+        _out(QUIET, f"  Updated: {self.stats['port_groups_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['port_groups_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['port_groups_failed']}")
+        _out(QUIET, "\nStatic Routes:")
+        _out(QUIET, f"  Created: {self.stats['routes_created']}")
+        _out(QUIET, f"  Updated: {self.stats['routes_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['routes_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['routes_failed']}")
+        _out(QUIET, "\nNAT Rules:")
+        _out(QUIET, f"  Created: {self.stats['nat_rules_created']}")
+        _out(QUIET, f"  Updated: {self.stats['nat_rules_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['nat_rules_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['nat_rules_failed']}")
+        _out(QUIET, "\nAccess Rules:")
+        _out(QUIET, f"  Created: {self.stats['rules_created']}")
+        _out(QUIET, f"  Updated: {self.stats['rules_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['rules_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['rules_failed']}")
 
         exit_code, outcome = self.compute_outcome()
-        print(f"\nOutcome: {outcome} (exit code {exit_code})")
-        print(f"{'='*60}")
+        _out(QUIET, f"\nOutcome: {outcome} (exit code {exit_code})")
+        _out(QUIET, f"{'='*60}")
 
     def print_failure_summary(self) -> None:
         """Print a detailed summary of every item that failed to import."""
         if not self.failed_items:
             return
 
-        print(f"\n{'='*60}")
-        print(f"FAILED IMPORTS SUMMARY ({len(self.failed_items)} items)")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, f"FAILED IMPORTS SUMMARY ({len(self.failed_items)} items)")
+        _out(QUIET, f"{'='*60}")
 
         # Group failures by object type
         by_type: Dict[str, List[Dict[str, str]]] = {}
@@ -1991,12 +2276,12 @@ class FTDAPIClient(FTDBaseClient):
             by_type[obj_type].append(item)
 
         for obj_type, items in by_type.items():
-            print(f"\n  {obj_type} ({len(items)} failed):")
+            _out(QUIET, f"\n  {obj_type} ({len(items)} failed):")
             for item in items:
-                print(f"    - {item['name']}")
-                print(f"      Error: {item['error']}")
+                _out(QUIET, f"    - {item['name']}")
+                _out(QUIET, f"      Error: {item['error']}")
 
-        print(f"\n{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
 
 
 def load_json_file(filename: str) -> Optional[List[Dict]]:
@@ -2014,10 +2299,10 @@ def load_json_file(filename: str) -> Optional[List[Dict]]:
             data = json.load(f)
             return data
     except FileNotFoundError:
-        print(f"FAIL File not found: {filename}")
+        _out(QUIET, f"FAIL File not found: {filename}")
         return None
     except json.JSONDecodeError as e:
-        print(f"FAIL Invalid JSON in {filename}: {e}")
+        _out(QUIET, f"FAIL Invalid JSON in {filename}: {e}")
         return None
     
 def load_metadata_file(path: str) -> dict:
@@ -2069,7 +2354,7 @@ def auto_discover_metadata(base_name: str) -> dict:
     
     # Check if file exists
     if os.path.isfile(metadata_path):
-        print(f"[INFO] Auto-discovered metadata file: {metadata_path}")
+        _out(NORMAL, f"[INFO] Auto-discovered metadata file: {metadata_path}")
         return load_metadata_file(metadata_path)
     
     return {}
@@ -2194,16 +2479,16 @@ def import_address_objects(client: FTDAPIClient, filename: str, max_workers: int
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Address Objects from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Address Objects from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     objects = load_json_file(filename)
     if objects is None:
         return False
     
     if not objects:
-        print("  No objects to import")
+        _out(NORMAL, "  No objects to import")
         return True
     
     total = len(objects)
@@ -2230,14 +2515,15 @@ def import_address_objects(client: FTDAPIClient, filename: str, max_workers: int
                 client.record_stat("address_objects_created")
                 line = f"  [{idx+1}/{total}] Creating: {name}... OK"
             with print_lock:
-                print(line, flush=True)
+                _out(NORMAL, line, flush=True)
+                _out_result(result)
             return
 
         client.record_stat("address_objects_failed")
         client.record_failure("Address Object", name, result)
         line = f"  [{idx+1}/{total}] Creating: {name}... FAIL {result}"
         with print_lock:
-            print(line, flush=True)
+            _out(QUIET, line, flush=True)
         failure_flag[0] = True
         return
 
@@ -2257,16 +2543,16 @@ def import_address_groups(client: FTDAPIClient, filename: str, delay: float = 0.
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Address Groups from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Address Groups from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     groups = load_json_file(filename)
     if groups is None:
         return False
     
     if not groups:
-        print("  No groups to import")
+        _out(NORMAL, "  No groups to import")
         return True
     
     all_success = True
@@ -2276,21 +2562,23 @@ def import_address_groups(client: FTDAPIClient, filename: str, delay: float = 0.
         # Clean the group object - ensure member objects only have name and type
         cleaned_group = clean_group_object(group)
         
-        print(f"  [{i}/{len(groups)}] Creating: {name}...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(groups)}] Creating: {name}...", end=" ")
 
         success, result = client.create_network_group(cleaned_group)
         if success:
             if isinstance(result, str) and str(result).startswith("SKIPPED"):
-                print("[SKIP]")
+                _out(NORMAL, "[SKIP]")
             elif isinstance(result, str) and str(result).startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL {result}]")
+            _out(QUIET, f"[FAIL {result}]")
             client.record_failure("Address Group", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
@@ -2350,16 +2638,16 @@ def import_service_objects(client: FTDAPIClient, filename: str, max_workers: int
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Service Objects from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Service Objects from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     objects = load_json_file(filename)
     if objects is None:
         return False
     
     if not objects:
-        print("  No objects to import")
+        _out(NORMAL, "  No objects to import")
         return True
     
     total = len(objects)
@@ -2387,14 +2675,15 @@ def import_service_objects(client: FTDAPIClient, filename: str, max_workers: int
                 client.record_stat("port_objects_created")
                 line = f"  [{idx+1}/{total}] Creating: {name} ({obj_type})... OK"
             with print_lock:
-                print(line, flush=True)
+                _out(NORMAL, line, flush=True)
+                _out_result(result)
             return
 
         client.record_stat("port_objects_failed")
         client.record_failure("Port Object", name, result)
         line = f"  [{idx+1}/{total}] Creating: {name} ({obj_type})... FAIL {result}"
         with print_lock:
-            print(line, flush=True)
+            _out(QUIET, line, flush=True)
         failure_flag[0] = True
         return
 
@@ -2414,16 +2703,16 @@ def import_service_groups(client: FTDAPIClient, filename: str, delay: float = 0.
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Service Groups from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Service Groups from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     groups = load_json_file(filename)
     if groups is None:
         return False
     
     if not groups:
-        print("  No groups to import")
+        _out(NORMAL, "  No groups to import")
         return True
     
     all_success = True
@@ -2433,21 +2722,23 @@ def import_service_groups(client: FTDAPIClient, filename: str, delay: float = 0.
         # Clean the group object - ensure member objects only have name and type
         cleaned_group = clean_group_object(group)
         
-        print(f"  [{i}/{len(groups)}] Creating: {name}...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(groups)}] Creating: {name}...", end=" ")
 
         success, result = client.create_port_group(cleaned_group)
         if success:
             if isinstance(result, str) and str(result).startswith("SKIPPED"):
-                print("[SKIP]")
+                _out(NORMAL, "[SKIP]")
             elif isinstance(result, str) and str(result).startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL {result}]")
+            _out(QUIET, f"[FAIL {result}]")
             client.record_failure("Port Group", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
@@ -2471,19 +2762,19 @@ def import_physical_interfaces(client: FTDAPIClient, filename: str, delay: float
     Returns:
         True if all attempted updates were successful (skips don't count as failure)
     """
-    print(f"\n{'-'*60}")
-    print(f"Updating Physical Interfaces from {filename}")
-    print(f"{'-'*60}")
-    print("  - Physical Interfaces")
-    print("  NOTE: Auto-negotiation=ENABLED, Duplex=FULL will be set")
-    print("  NOTE: Interfaces not found on FTD will be skipped")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Updating Physical Interfaces from {filename}")
+    _out(QUIET, f"{'-'*60}")
+    _out(NORMAL, "  - Physical Interfaces")
+    _out(NORMAL, "  NOTE: Auto-negotiation=ENABLED, Duplex=FULL will be set")
+    _out(NORMAL, "  NOTE: Interfaces not found on FTD will be skipped")
     
     interfaces = load_json_file(filename)
     if interfaces is None:
         return False
     
     if not interfaces:
-        print("  No physical interfaces to update")
+        _out(NORMAL, "  No physical interfaces to update")
         return True
     
     # Cache physical interfaces once so we can do fast update detection by hardwareName
@@ -2500,10 +2791,10 @@ def import_physical_interfaces(client: FTDAPIClient, filename: str, delay: float
         
         # Display name - show hardware if name is empty
         display_name = name if name else f"<{hardware}>"
-        print(f"  [{i}/{len(interfaces)}] Processing: {display_name} ({hardware})...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(interfaces)}] Processing: {display_name} ({hardware})...", end=" ")
 
         if not hardware or hardware not in client._physical_interface_cache:
-            print("[SKIP] (not present on this FTD model)")
+            _out(NORMAL, "[SKIP] (not present on this FTD model)")
             skipped_count += 1
             client.record_stat("physical_interfaces_skipped")
             continue
@@ -2518,13 +2809,13 @@ def import_physical_interfaces(client: FTDAPIClient, filename: str, delay: float
         # For EtherChannel member prep, force an update when CTS is still enabled
         # on the existing FTD interface object.
         if physical_interface_matches_json_config(original, intf) and not member_has_cts_enabled:
-            print("[OK] No changes needed.")
+            _out(NORMAL, "[OK] No changes needed.")
             skipped_count += 1
             client.record_stat("physical_interfaces_skipped")
             continue
 
         if member_has_cts_enabled:
-            print("[INFO] CTS detected, forcing member prep update...", end=" ")
+            _out(NORMAL, "[INFO] CTS detected, forcing member prep update...", end=" ")
 
         # Use the client's update_physical_interface method
         # This method properly handles:
@@ -2536,25 +2827,27 @@ def import_physical_interfaces(client: FTDAPIClient, filename: str, delay: float
         
         if success:
             if "SKIPPED" in str(result):
-                print(f"[SKIP] {result}")
+                _out(NORMAL, f"[SKIP] {result}")
                 skipped_count += 1
             else:
                 # Update successful
-                print("[OK]")
+                _out(NORMAL, "[OK]")
                 updated_count += 1
         else:
             # Update failed
-            print(f"[FAIL] {result}")
+            _out(QUIET, f"[FAIL] {result}")
             if client.debug:
-                print(f"       Error details: {result}")
+                _out(QUIET, f"       Error details: {result}")
             client.record_failure("Physical Interface", display_name, result)
             failed_count += 1
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
     
     # Print summary
-    print(f"\n  Summary: {updated_count} updated, {skipped_count} skipped (not present or no changes needed), {failed_count} failed")
+    _out(NORMAL, f"\n  Summary: {updated_count} updated, {skipped_count} skipped (not present or no changes needed), {failed_count} failed")
     
     return all_success
 
@@ -2570,40 +2863,42 @@ def import_etherchannels(client: FTDAPIClient, filename: str, delay: float = 0.2
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Creating EtherChannels from {filename}")
-    print(f"{'-'*60}")
-    print("  - EtherChannels")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Creating EtherChannels from {filename}")
+    _out(QUIET, f"{'-'*60}")
+    _out(NORMAL, "  - EtherChannels")
     interfaces = load_json_file(filename)
     if interfaces is None:
         return False
     
     if not interfaces:
-        print("  No etherchannels to create")
+        _out(NORMAL, "  No etherchannels to create")
         return True
     
     all_success = True
     for i, intf in enumerate(interfaces, 1):
         name = intf.get("name", "Unknown")
         hardware = intf.get("hardwareName", "Unknown")
-        print(f"  [{i}/{len(interfaces)}] Creating: {name} ({hardware})...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(interfaces)}] Creating: {name} ({hardware})...", end=" ")
         
         success, result = client.create_etherchannel(intf)
         if success:
             if isinstance(result, str) and result.startswith("SKIPPED"):
                 if "already exists" in result.lower():
-                    print("[SKIP] already exists")
+                    _out(NORMAL, "[SKIP] already exists")
                 else:
-                    print(f"[SKIP] {result.split('SKIPPED:')[-1].strip()[:50]}")
+                    _out(NORMAL, f"[SKIP] {result.split('SKIPPED:')[-1].strip()[:50]}")
             elif isinstance(result, str) and result.startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL] {result}")
+            _out(QUIET, f"[FAIL] {result}")
             client.record_failure("EtherChannel", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
@@ -2620,40 +2915,42 @@ def import_bridge_groups(client: FTDAPIClient, filename: str, delay: float = 0.2
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Creating Bridge Groups from {filename}")
-    print(f"{'-'*60}")
-    print("  - Bridge Groups")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Creating Bridge Groups from {filename}")
+    _out(QUIET, f"{'-'*60}")
+    _out(NORMAL, "  - Bridge Groups")
 
     interfaces = load_json_file(filename)
     if interfaces is None:
         return False
     
     if not interfaces:
-        print("  No bridge groups to create")
+        _out(NORMAL, "  No bridge groups to create")
         return True
     
     all_success = True
     for i, intf in enumerate(interfaces, 1):
         name = intf.get("name", "Unknown")
-        print(f"  [{i}/{len(interfaces)}] Creating: {name}...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(interfaces)}] Creating: {name}...", end=" ")
         
         success, result = client.create_bridge_group(intf)
         if success:
             if isinstance(result, str) and result.startswith("SKIPPED"):
                 if "already exists" in result.lower():
-                    print("[SKIP] already exists")
+                    _out(NORMAL, "[SKIP] already exists")
                 else:
-                    print(f"[SKIP] {result.split('SKIPPED:')[-1].strip()[:50]}")
+                    _out(NORMAL, f"[SKIP] {result.split('SKIPPED:')[-1].strip()[:50]}")
             elif isinstance(result, str) and result.startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL] {result}")
+            _out(QUIET, f"[FAIL] {result}")
             client.record_failure("Bridge Group", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
@@ -2678,24 +2975,24 @@ def import_subinterfaces(client: FTDAPIClient, filename: str, parent_type_filter
     """
     # Determine header based on filter
     if parent_type_filter == 'physical':
-        print("  - Subinterfaces (two-phase import)")
-        print("    Phase 1: Physical interface parents")
+        _out(NORMAL, "  - Subinterfaces (two-phase import)")
+        _out(NORMAL, "    Phase 1: Physical interface parents")
         header = f"Creating Subinterfaces (Physical Interface Parents) from {filename}"
     elif parent_type_filter == 'etherchannel':
-        print("    Phase 2: EtherChannel parents")
+        _out(NORMAL, "    Phase 2: EtherChannel parents")
         header = f"Creating Subinterfaces (EtherChannel Parents) from {filename}"
     else:
         header = f"Creating Subinterfaces from {filename}"
     
-    print(f"\n{'-'*60}")
-    print(header)
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, header)
+    _out(QUIET, f"{'-'*60}")
     interfaces = load_json_file(filename)
     if interfaces is None:
         return False
     
     if not interfaces:
-        print("  No subinterfaces to create")
+        _out(NORMAL, "  No subinterfaces to create")
         return True
     
     # Filter interfaces based on parent type if requested
@@ -2724,13 +3021,13 @@ def import_subinterfaces(client: FTDAPIClient, filename: str, parent_type_filter
             filtered_interfaces.append(intf)
     
     if skipped_count > 0:
-        print(f"  Filtered out {skipped_count} subinterfaces (wrong parent type for this phase)")
+        _out(NORMAL, f"  Filtered out {skipped_count} subinterfaces (wrong parent type for this phase)")
     
     if not filtered_interfaces:
-        print("  No subinterfaces match filter criteria")
+        _out(NORMAL, "  No subinterfaces match filter criteria")
         return True
     
-    print(f"  Processing {len(filtered_interfaces)} subinterfaces...")
+    _out(NORMAL, f"  Processing {len(filtered_interfaces)} subinterfaces...")
     
     all_success = True
     created_count = 0
@@ -2740,32 +3037,34 @@ def import_subinterfaces(client: FTDAPIClient, filename: str, parent_type_filter
     for i, intf in enumerate(filtered_interfaces, 1):
         name = intf.get("name", "Unknown")
         hardware = intf.get("hardwareName", "Unknown")
-        print(f"  [{i}/{len(filtered_interfaces)}] Creating: {name} ({hardware})...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(filtered_interfaces)}] Creating: {name} ({hardware})...", end=" ")
         
         success, result = client.create_subinterface(intf)
         if success:
             if isinstance(result, str) and result.startswith("SKIPPED"):
                 if "already exists" in result.lower():
-                    print("[SKIP] already exists")
+                    _out(NORMAL, "[SKIP] already exists")
                 else:
-                    print(f"[SKIP] {result.split('SKIPPED:')[-1].strip()[:50]}")
+                    _out(NORMAL, f"[SKIP] {result.split('SKIPPED:')[-1].strip()[:50]}")
                 skipped_api_count += 1
             elif isinstance(result, str) and result.startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
                 created_count += 1
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
                 created_count += 1
         else:
-            print(f"[FAIL] {result}")
+            _out(QUIET, f"[FAIL] {result}")
             client.record_failure("Subinterface", name, result)
             failed_count += 1
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     # Print summary
-    print(f"\n  Summary: {created_count} created/updated, {skipped_api_count} skipped, {failed_count} failed")
+    _out(NORMAL, f"\n  Summary: {created_count} created/updated, {skipped_api_count} skipped, {failed_count} failed")
     
     return all_success
 
@@ -2780,36 +3079,38 @@ def import_security_zones(client: FTDAPIClient, filename: str, delay: float = 0.
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Security Zones from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Security Zones from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     zones = load_json_file(filename)
     if zones is None:
         return False
     
     if not zones:
-        print("  No security zones to import")
+        _out(NORMAL, "  No security zones to import")
         return True
     
     all_success = True
     for i, zone in enumerate(zones, 1):
         name = zone.get("name", "Unknown")
-        print(f"  [{i}/{len(zones)}] Creating zone: {name}...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(zones)}] Creating zone: {name}...", end=" ")
         
         success, result = client.create_security_zone(zone)
         if success:
             if isinstance(result, str) and result.startswith("SKIPPED"):
-                print("[SKIPPED]")
+                _out(NORMAL, "[SKIPPED]")
             elif isinstance(result, str) and result.startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL {result}]")
+            _out(QUIET, f"[FAIL {result}]")
             client.record_failure("Security Zone", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
@@ -2825,16 +3126,16 @@ def import_static_routes(client: FTDAPIClient, filename: str, delay: float = 0.2
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Static Routes from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Static Routes from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     routes = load_json_file(filename)
     if routes is None:
         return False
     
     if not routes:
-        print("  No routes to import")
+        _out(NORMAL, "  No routes to import")
         return True
     
     # Prefetch interfaces AND network objects for faster lookups.
@@ -2846,22 +3147,103 @@ def import_static_routes(client: FTDAPIClient, filename: str, delay: float = 0.2
     all_success = True
     for i, route in enumerate(routes, 1):
         name = route.get("name", "Unknown")
-        print(f"  [{i}/{len(routes)}] Creating: {name}...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(routes)}] Creating: {name}...", end=" ")
         
         success, result = client.create_static_route(route)
         if success:
             if isinstance(result, str) and str(result).startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL {result}]")
+            _out(QUIET, f"[FAIL {result}]")
             client.record_failure("Static Route", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
+
+def import_nat_rules(client: FTDAPIClient, filename: str, kind: Optional[str] = None,
+                     delay: float = 0.2, skip_missing: bool = False) -> bool:
+    """
+    Import NAT rules from JSON file to FTD.
+
+    Args:
+        client: Authenticated FTD API client
+        filename: Path to a NAT rules JSON file
+        kind: "object" or "manual"; None reads it from each rule's "type"
+              ("objectnatrule" / "manualnatrule")
+        delay: Delay in seconds between API calls
+        skip_missing: When True, a file that is not there is skipped instead
+                      of failing (output converted before NAT conversion
+                      existed has no NAT files)
+
+    Returns:
+        True if all imports successful, False if any failed
+    """
+    title = {"object": "Object NAT Rules", "manual": "Manual NAT Rules"}.get(str(kind), "NAT Rules")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing {title} from {filename}")
+    _out(QUIET, f"{'-'*60}")
+
+    if skip_missing and not os.path.exists(filename):
+        _out(NORMAL, "  Skipped: file not found (no NAT rules were converted)")
+        return True
+
+    rules = load_json_file(filename)
+    if rules is None:
+        return False
+
+    if not rules:
+        _out(NORMAL, "  No NAT rules to import")
+        return True
+
+    # Interfaces and network objects are needed to resolve the rule references.
+    client.prefetch_interface_cache()
+    client.prefetch_network_object_cache()
+
+    kind_by_type = {"objectnatrule": "object", "manualnatrule": "manual"}
+    all_success = True
+    for i, rule in enumerate(rules, 1):
+        name = rule.get("name", "Unknown")
+        _out(NORMAL, f"  [{i}/{len(rules)}] Creating: {name}...", end=" ")
+
+        rule_kind = kind or kind_by_type.get(str(rule.get("type")))
+        if rule_kind is None:
+            client.record_stat("nat_rules_failed")
+            success, result = False, f"Unknown NAT rule type: {rule.get('type')}"
+        else:
+            success, result = client.create_nat_rule(rule, rule_kind)
+
+        if success:
+            if isinstance(result, str) and str(result).startswith("UPDATED"):
+                _out(NORMAL, "[UPDATED]")
+            else:
+                _out(NORMAL, "[OK]")
+        else:
+            _out(QUIET, f"[FAIL {result}]")
+            client.record_failure("NAT Rule", name, result)
+            all_success = False
+
+        if success:
+            _out_result(result)
+        time.sleep(delay)
+
+    return all_success
+
+
+def import_object_nat_rules(client: FTDAPIClient, filename: str, delay: float = 0.2, skip_missing: bool = False) -> bool:
+    """Import object NAT rules ({base}_object_nat_rules.json) to FTD."""
+    return import_nat_rules(client, filename, "object", delay=delay, skip_missing=skip_missing)
+
+
+def import_manual_nat_rules(client: FTDAPIClient, filename: str, delay: float = 0.2, skip_missing: bool = False) -> bool:
+    """Import manual NAT rules ({base}_manual_nat_rules.json) to FTD."""
+    return import_nat_rules(client, filename, "manual", delay=delay, skip_missing=skip_missing)
+
 
 def import_access_rules(client: FTDAPIClient, filename: str, delay: float = 0.2) -> bool:
     """
@@ -2874,35 +3256,37 @@ def import_access_rules(client: FTDAPIClient, filename: str, delay: float = 0.2)
     Returns:
         True if all imports successful, False if any failed
     """
-    print(f"\n{'-'*60}")
-    print(f"Importing Access Rules from {filename}")
-    print(f"{'-'*60}")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing Access Rules from {filename}")
+    _out(QUIET, f"{'-'*60}")
     
     rules = load_json_file(filename)
     if rules is None:
         return False
     
     if not rules:
-        print("  No rules to import")
+        _out(NORMAL, "  No rules to import")
         return True
     
     all_success = True
     for i, rule in enumerate(rules, 1):
         name = rule.get("name", "Unknown")
         action = rule.get("ruleAction", "")
-        print(f"  [{i}/{len(rules)}] Creating: {name} ({action})...", end=" ")
+        _out(NORMAL, f"  [{i}/{len(rules)}] Creating: {name} ({action})...", end=" ")
         
         success, result = client.create_access_rule(rule)
         if success:
             if isinstance(result, str) and str(result).startswith("UPDATED"):
-                print("[UPDATED]")
+                _out(NORMAL, "[UPDATED]")
             else:
-                print("[OK]")
+                _out(NORMAL, "[OK]")
         else:
-            print(f"[FAIL {result}]")
+            _out(QUIET, f"[FAIL {result}]")
             client.record_failure("Access Rule", name, result)
             all_success = False
 
+        if success:
+            _out_result(result)
         time.sleep(delay)
 
     return all_success
@@ -2953,6 +3337,12 @@ Examples:
     parser.add_argument('--skip-verify', action='store_true', default=False,
                        help='(DEPRECATED, ignored) SSL verification is already '
                             'disabled by default; use --verify-ssl to enable it')
+    verbosity_group = parser.add_mutually_exclusive_group()
+    verbosity_group.add_argument('-q', '--quiet', action='store_true',
+                       help='Only print [FAIL] lines, phase headings and the final summary')
+    verbosity_group.add_argument('-v', '--verbose', action='count', default=0,
+                       help='Print more detail: -v adds each API request and each '
+                            'item\'s result, -vv also turns on debug output')
     parser.add_argument('--debug', action='store_true',
                        help='Enable debug output (shows API payloads)')
     parser.add_argument("--metadata-file", default="",
@@ -3000,6 +3390,8 @@ Examples:
                        help='Import only service groups')
     parser.add_argument('--only-routes', action='store_true',
                        help='Import only static routes')
+    parser.add_argument('--only-nat-rules', action='store_true',
+                       help='Import only NAT rules (object NAT, then manual NAT)')
     parser.add_argument('--only-rules', action='store_true',
                        help='Import only access rules')
     
@@ -3008,7 +3400,7 @@ Examples:
                        help='Import a specific JSON file (overrides --base and --only flags)')
     parser.add_argument('--type',
                        choices=['address-objects', 'address-groups', 'service-objects', 
-                               'service-groups', 'routes', 'rules', 'security-zones',
+                               'service-groups', 'routes', 'nat-rules', 'rules', 'security-zones',
                                'physical-interfaces', 'etherchannels', 'bridge-groups', 'subinterfaces'],
                        help='Type of objects in the file (required with --file)')
     
@@ -3022,8 +3414,14 @@ Examples:
     if not args.password:
         args.password = getpass.getpass(f"Enter password for {args.username}: ")
 
+    # Output level for this run (reset every call: the GUI calls main() repeatedly)
+    if args.quiet:
+        set_verbosity(QUIET)
+    else:
+        set_verbosity(min(args.verbose, DEBUG))
+
     if args.skip_verify:
-        print("[DEPRECATED] --skip-verify is ignored: SSL verification is "
+        _out(NORMAL, "[DEPRECATED] --skip-verify is ignored: SSL verification is "
               "already disabled by default. Use --verify-ssl to enable it.")
 
     # Create API client
@@ -3094,21 +3492,21 @@ Examples:
     client.appliance_model = target_model
     
     if target_model and target_model != "generic":
-        print(f"[INFO] Target firewall model: {target_model}")
+        _out(NORMAL, f"[INFO] Target firewall model: {target_model}")
 
     # Set debug mode if requested
-    if args.debug:
+    if args.debug or args.verbose >= DEBUG:
         client.debug = True
-        print("[DEBUG MODE ENABLED]")
+        _out(NORMAL, "[DEBUG MODE ENABLED]")
 
     if args.skip_existing:
-        print("[INFO] Skip-existing mode: objects that already exist will be skipped")
+        _out(NORMAL, "[INFO] Skip-existing mode: objects that already exist will be skipped")
     else:
-        print("[INFO] Update mode: objects that already exist will be updated to match the new config")
+        _out(NORMAL, "[INFO] Update mode: objects that already exist will be updated to match the new config")
 
     # Authenticate
     if not client.authenticate():
-        print("\n[FAIL] Authentication failed. Exiting.")
+        _out(QUIET, "\n[FAIL] Authentication failed. Exiting.")
         return 1
 
     # Validate-only mode: probe endpoints and exit
@@ -3120,14 +3518,14 @@ Examples:
     client.populate_physical_interface_cache()
     
     # Determine what to import
-    print(f"\n{'='*60}")
-    print("Starting Import Process")
-    print(f"{'='*60}")
+    _out(QUIET, f"\n{'='*60}")
+    _out(QUIET, "Starting Import Process")
+    _out(QUIET, f"{'='*60}")
     
     # Check if specific file is provided
     if args.file:
-        print(f"\nImporting single file: {args.file}")
-        print(f"Object type: {args.type}")
+        _out(NORMAL, f"\nImporting single file: {args.file}")
+        _out(NORMAL, f"Object type: {args.type}")
         
         # Import based on type
         if args.type == 'physical-interfaces':
@@ -3138,9 +3536,9 @@ Examples:
             record_phase("Bridge Groups", import_bridge_groups, client, args.file, delay=args.delay)
         elif args.type == 'subinterfaces':
             # Import subinterfaces in two phases for correct parent dependency order
-            print("\nPhase 1: Subinterfaces on Physical Interfaces")
+            _out(QUIET, "\nPhase 1: Subinterfaces on Physical Interfaces")
             record_phase("Subinterfaces (physical parents)", import_subinterfaces, client, args.file, parent_type_filter='physical', delay=args.delay)
-            print("\nPhase 2: Subinterfaces on EtherChannels")
+            _out(QUIET, "\nPhase 2: Subinterfaces on EtherChannels")
             record_phase("Subinterfaces (etherchannel parents)", import_subinterfaces, client, args.file, parent_type_filter='etherchannel', delay=args.delay)
         elif args.type == 'security-zones':
             record_phase("Security Zones", import_security_zones, client, args.file, delay=args.delay)
@@ -3154,6 +3552,9 @@ Examples:
             record_phase("Service Groups", import_service_groups, client, args.file, delay=args.delay)
         elif args.type == 'routes':
             record_phase("Static Routes", import_static_routes, client, args.file, delay=args.delay)
+        elif args.type == 'nat-rules':
+            # Each rule's own "type" says whether it is an object or a manual NAT rule
+            record_phase("NAT Rules", import_nat_rules, client, args.file, delay=args.delay)
         elif args.type == 'rules':
             record_phase("Access Rules", import_access_rules, client, args.file, delay=args.delay)
     
@@ -3163,9 +3564,9 @@ Examples:
               args.only_security_zones,
               args.only_address_objects, args.only_address_groups, 
               args.only_service_objects, args.only_service_groups,
-              args.only_routes, args.only_rules]):
+              args.only_routes, args.only_nat_rules, args.only_rules]):
         
-        print("\nSelective Import Mode:")
+        _out(NORMAL, "\nSelective Import Mode:")
         imported_any = False
         
         if args.only_physical_interfaces:
@@ -3186,58 +3587,66 @@ Examples:
             imported_any = True
 
         if args.only_security_zones:
-            print("  - Security Zones")
+            _out(NORMAL, "  - Security Zones")
             record_phase("Security Zones", import_security_zones, client, f"{args.base}_security_zones.json", delay=args.delay)
             imported_any = True
 
         if args.only_address_objects:
-            print("  - Address Objects")
+            _out(NORMAL, "  - Address Objects")
             record_phase("Address Objects", import_address_objects, client, f"{args.base}_address_objects.json", args.workers, args.max_attempts, args.base_backoff, args.max_jitter)
             imported_any = True
 
         if args.only_address_groups:
-            print("  - Address Groups")
+            _out(NORMAL, "  - Address Groups")
             record_phase("Address Groups", import_address_groups, client, f"{args.base}_address_groups.json", delay=args.delay)
             imported_any = True
 
         if args.only_service_objects:
-            print("  - Service Objects")
+            _out(NORMAL, "  - Service Objects")
             record_phase("Service Objects", import_service_objects, client, f"{args.base}_service_objects.json", args.workers, args.max_attempts, args.base_backoff, args.max_jitter)
             imported_any = True
 
         if args.only_service_groups:
-            print("  - Service Groups")
+            _out(NORMAL, "  - Service Groups")
             record_phase("Service Groups", import_service_groups, client, f"{args.base}_service_groups.json", delay=args.delay)
             imported_any = True
 
         if args.only_routes:
-            print("  - Static Routes")
+            _out(NORMAL, "  - Static Routes")
             record_phase("Static Routes", import_static_routes, client, f"{args.base}_static_routes.json", delay=args.delay)
             imported_any = True
 
+        if args.only_nat_rules:
+            _out(NORMAL, "  - NAT Rules")
+            record_phase("Object NAT Rules", import_object_nat_rules, client, f"{args.base}_object_nat_rules.json", delay=args.delay)
+            record_phase("Manual NAT Rules", import_manual_nat_rules, client, f"{args.base}_manual_nat_rules.json", delay=args.delay)
+            imported_any = True
+
         if args.only_rules:
-            print("  - Access Rules")
+            _out(NORMAL, "  - Access Rules")
             record_phase("Access Rules", import_access_rules, client, f"{args.base}_access_rules.json", delay=args.delay)
             imported_any = True
         
         if not imported_any:
-            print("\nFAIL No import flags specified. Nothing to import.")
+            _out(QUIET, "\nFAIL No import flags specified. Nothing to import.")
             return 1
     # Default: Import everything in order
     else:
-        print("\nFull Import Mode - All objects in order:")
-        print("  1. Physical Interfaces (update)")
-        print("  2. Subinterfaces on Physical Interfaces (create)")
-        print("  3. EtherChannels (create)")
-        print("  4. Subinterfaces on EtherChannels (create)")
-        print("  5. Bridge Groups (create)")
-        print("  6. Security Zones (create)")
-        print("  7. Address Objects")
-        print("  8. Address Groups")
-        print("  9. Service Objects")
-        print("  10. Service Groups")
-        print("  11. Static Routes")
-        print("  12. Access Rules")
+        _out(NORMAL, "\nFull Import Mode - All objects in order:")
+        _out(NORMAL, "  1. Physical Interfaces (update)")
+        _out(NORMAL, "  2. Subinterfaces on Physical Interfaces (create)")
+        _out(NORMAL, "  3. EtherChannels (create)")
+        _out(NORMAL, "  4. Subinterfaces on EtherChannels (create)")
+        _out(NORMAL, "  5. Bridge Groups (create)")
+        _out(NORMAL, "  6. Security Zones (create)")
+        _out(NORMAL, "  7. Address Objects")
+        _out(NORMAL, "  8. Address Groups")
+        _out(NORMAL, "  9. Service Objects")
+        _out(NORMAL, "  10. Service Groups")
+        _out(NORMAL, "  11. Static Routes")
+        _out(NORMAL, "  12. Object NAT Rules")
+        _out(NORMAL, "  13. Manual NAT Rules")
+        _out(NORMAL, "  14. Access Rules")
         
         # Step 1: Update physical interfaces
         record_phase("Physical Interfaces", import_physical_interfaces, client, f"{args.base}_physical_interfaces.json", delay=args.delay)
@@ -3272,13 +3681,20 @@ Examples:
         # Step 11: Import static routes
         record_phase("Static Routes", import_static_routes, client, f"{args.base}_static_routes.json", delay=args.delay)
 
-        # Step 12: Import access rules
+        # Steps 12-13: Import NAT rules. They need the interfaces, address
+        # objects and port objects above; access rules stay last so an inbound
+        # permit never exists without its translation. Output converted before
+        # NAT conversion existed has no NAT files: skip those, don't fail.
+        record_phase("Object NAT Rules", import_object_nat_rules, client, f"{args.base}_object_nat_rules.json", delay=args.delay, skip_missing=True)
+        record_phase("Manual NAT Rules", import_manual_nat_rules, client, f"{args.base}_manual_nat_rules.json", delay=args.delay, skip_missing=True)
+
+        # Step 14: Import access rules
         record_phase("Access Rules", import_access_rules, client, f"{args.base}_access_rules.json", delay=args.delay)
 
     if phase_timings:
-        print(f"\n{'='*60}")
-        print("TIMING SUMMARY (seconds)")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "TIMING SUMMARY (seconds)")
+        _out(QUIET, f"{'='*60}")
         total_seconds = 0.0
         for entry in phase_timings:
             total_seconds += entry["seconds"]
@@ -3286,9 +3702,9 @@ Examples:
             detail = ""
             if status == "PARTIAL":
                 detail = f"  ({entry['ok_count']} ok, {entry['failed_count']} failed)"
-            print(f"{entry['label']:<35}{entry['seconds']:.2f}s [{status}]{detail}")
-        print("-"*60)
-        print(f"{'Total':<35}{total_seconds:.2f}s")
+            _out(QUIET, f"{entry['label']:<35}{entry['seconds']:.2f}s [{status}]{detail}")
+        _out(QUIET, "-"*60)
+        _out(QUIET, f"{'Total':<35}{total_seconds:.2f}s")
     else:
         total_seconds = 0.0
     
@@ -3304,21 +3720,21 @@ Examples:
             "failed_items": client.failed_items
         }
         if write_json_report(failed_report_path, failed_payload):
-            print(f"[OK] Failed imports report written: {failed_report_path}")
+            _out(NORMAL, f"[OK] Failed imports report written: {failed_report_path}")
         else:
-            print(f"[FAIL] Could not write failed imports report: {failed_report_path}")
+            _out(QUIET, f"[FAIL] Could not write failed imports report: {failed_report_path}")
 
     # Deploy changes if requested
     deploy_ok = True
     if args.deploy:
         deploy_ok = client.deploy_changes()
     else:
-        print(f"\n{'='*60}")
-        print("Import complete. Changes are pending deployment.")
-        print("To deploy, either:")
-        print("  1. Run this script again with --deploy flag")
-        print("  2. Deploy manually from the FDM web interface")
-        print(f"{'='*60}")
+        _out(NORMAL, f"\n{'='*60}")
+        _out(NORMAL, "Import complete. Changes are pending deployment.")
+        _out(NORMAL, "To deploy, either:")
+        _out(NORMAL, "  1. Run this script again with --deploy flag")
+        _out(NORMAL, "  2. Deploy manually from the FDM web interface")
+        _out(NORMAL, f"{'='*60}")
 
     exit_code, outcome = client.compute_outcome()
 
@@ -3341,6 +3757,7 @@ Examples:
                 args.only_service_objects,
                 args.only_service_groups,
                 args.only_routes,
+                args.only_nat_rules,
                 args.only_rules,
             ]) else "full"),
             "workers": args.workers,
@@ -3355,9 +3772,9 @@ Examples:
             "outcome": outcome,
         }
         if write_json_report(args.json_report, report_payload):
-            print(f"[OK] JSON report written: {args.json_report}")
+            _out(NORMAL, f"[OK] JSON report written: {args.json_report}")
         else:
-            print(f"[FAIL] Could not write JSON report: {args.json_report}")
+            _out(QUIET, f"[FAIL] Could not write JSON report: {args.json_report}")
 
     return exit_code
 

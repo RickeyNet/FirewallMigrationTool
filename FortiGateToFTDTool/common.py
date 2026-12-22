@@ -2,6 +2,7 @@
 """Shared utilities for converter modules."""
 
 import re
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 _SANITIZE_PATTERN = re.compile(r"[^a-zA-Z0-9_]")
@@ -285,3 +286,93 @@ def flatten_group_members(
             unique.append(item)
 
     return unique
+
+
+# ---------------------------------------------------------------------------
+# Output verbosity
+# ---------------------------------------------------------------------------
+# The FTD importer and cleanup scripts print every message through out() with
+# one of these levels. A message is shown when the active verbosity is at least its level.
+QUIET = -1    # [FAIL] lines, phase headings and the final summary
+NORMAL = 0    # default output (what the script printed before -q/-v existed)
+VERBOSE = 1   # -v: per-request and per-item result detail
+DEBUG = 2     # -vv: also turns on the client's [DEBUG] output (same as --debug)
+
+_verbosity = NORMAL
+# Start of a line (printed with end=" ") that was held back because its level
+# was hidden. It is shown if the rest of the line turns out to be visible,
+# e.g. "  [3/9] Creating: x..." followed by "[FAIL ...]" in quiet mode.
+_held_line_start = ""
+# True while the last text written left the cursor mid-line.
+_line_open = False
+# True while a hidden side note (fresh_line=True, end=" ") is waiting for the
+# hidden message that finishes it.
+_hidden_note_open = False
+# Serializes out() so worker threads cannot interleave its bookkeeping.
+_out_lock = threading.RLock()
+
+
+def set_verbosity(level: int) -> None:
+    """Set the active verbosity (QUIET, NORMAL, VERBOSE or DEBUG)."""
+    global _verbosity, _held_line_start, _line_open, _hidden_note_open
+    _verbosity = level
+    _held_line_start = ""
+    _line_open = False
+    _hidden_note_open = False
+
+
+def get_verbosity() -> int:
+    """Return the active verbosity level."""
+    return _verbosity
+
+
+def out(level: int, *args: Any, fresh_line: bool = False, **kwargs: Any) -> None:
+    """
+    Print a message if the active verbosity is at least ``level``.
+
+    Takes the same arguments as print() after the level. ``fresh_line``
+    marks a side note (a warning or detail about the item in progress) that
+    goes on a line of its own: when shown, it first ends a line left open by
+    an earlier end=" " message, so it does not run into a progress line; when
+    hidden, it leaves a held-back line start alone, so a later failure
+    message still shows which item failed.
+    """
+    global _held_line_start, _line_open, _hidden_note_open
+    end = kwargs.get("end", "\n")
+    if end is None:
+        end = "\n"
+    ends_line = end.endswith("\n")
+    with _out_lock:
+        if _verbosity >= level:
+            _hidden_note_open = False
+            if _held_line_start:
+                print(_held_line_start, end="")
+                _held_line_start = ""
+            elif fresh_line and _line_open:
+                print()
+            print(*args, **kwargs)
+            _line_open = not ends_line
+        elif fresh_line:
+            # Hidden side note: not part of the held line start.
+            _hidden_note_open = not ends_line
+        elif _hidden_note_open:
+            # Hidden rest of a hidden side note.
+            _hidden_note_open = not ends_line
+        elif not ends_line:
+            sep = kwargs.get("sep") or " "
+            _held_line_start += sep.join(str(a) for a in args) + end
+        else:
+            _held_line_start = ""
+
+
+def out_request(response: Any) -> None:
+    """At -v and above, print one line for an API request (a ``requests`` response)."""
+    if _verbosity < VERBOSE:
+        return
+    try:
+        method = response.request.method
+        seconds = response.elapsed.total_seconds()
+        line = f"      [HTTP] {method} {response.url} -> {response.status_code} ({seconds:.2f}s)"
+    except Exception:
+        return
+    out(VERBOSE, line, fresh_line=True, flush=True)

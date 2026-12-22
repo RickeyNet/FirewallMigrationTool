@@ -29,8 +29,22 @@ HOW TO RUN:
 import yaml
 import json
 import argparse
+import os
 import sys
 from typing import List, Optional
+
+# ---------------------------------------------------------------------------
+# Path setup - the "not converted" report is shared with FortiGateToFTDTool.
+# Running from source, add this folder and that sibling folder to sys.path.
+# A frozen build bundles every module flat, so nothing on disk is added there
+# (a stale source copy next to the .exe must not shadow the bundled modules).
+# ---------------------------------------------------------------------------
+if not getattr(sys, "frozen", False):
+    _SELF_DIR = os.path.dirname(os.path.abspath(__file__))
+    _FTD_DIR = os.path.join(os.path.dirname(_SELF_DIR), "FortiGateToFTDTool")
+    for _d in (_SELF_DIR, _FTD_DIR):
+        if os.path.isdir(_d) and _d not in sys.path:
+            sys.path.append(_d)
 
 try:
     from pa_address_converter import PAAddressConverter
@@ -56,6 +70,16 @@ except ImportError as e:
     print("  - pa_interface_converter.py")
     print("\n" + "=" * 60)
     raise
+
+# Shared with FortiGateToFTDTool. Optional: a build without that folder still
+# converts, it only cannot list what was left out (a warning says so).
+try:
+    from unsupported_report import find_unsupported_sections
+except ImportError as _e:
+    find_unsupported_sections = None
+    _UNSUPPORTED_IMPORT_ERROR = str(_e)
+else:
+    _UNSUPPORTED_IMPORT_ERROR = ""
 
 
 def preprocess_yaml_file(input_file: str) -> str:
@@ -157,6 +181,52 @@ def build_conversion_metadata(args: argparse.Namespace) -> dict:
         "output_basename": str(args.output).strip(),
         "schema_version": 1,
     }
+
+
+def collect_not_converted(fg_config: object) -> list:
+    """
+    List the sections of the parsed FortiGate config that are not converted.
+
+    A problem while building the list must never fail a conversion that
+    otherwise succeeded, so any error is reported as a warning and treated
+    as "nothing found".
+
+    Args:
+        fg_config: The parsed FortiGate YAML.
+
+    Returns:
+        List of {"section", "count", "consequence"} dicts (empty when nothing
+        unsupported was found).
+    """
+    if find_unsupported_sections is None:
+        print("[WARNING] Could not check for unsupported sections: "
+              f"{_UNSUPPORTED_IMPORT_ERROR}")
+        return []
+    try:
+        return find_unsupported_sections(fg_config)
+    except Exception as e:  # report only; never change the conversion result
+        print(f"[WARNING] Could not check for unsupported sections: {e}")
+        return []
+
+
+def print_not_converted(not_converted: list) -> None:
+    """
+    Print the 'NOT CONVERTED' block. Prints nothing when the list is empty.
+
+    Args:
+        not_converted: Result of collect_not_converted().
+    """
+    if not not_converted:
+        return
+    print("\n" + "=" * 60)
+    print("NOT CONVERTED")
+    print("=" * 60)
+    print("These parts of the FortiGate configuration are NOT carried over")
+    print("to PAN-OS. Rebuild them by hand before relying on the result.")
+    for item in not_converted:
+        print(f"\n  - {item['section']}: {item['count']}")
+        print(f"      {item['consequence']}")
+    print("\n" + "=" * 60)
 
 
 def write_json_file(path: str, data: object, pretty: bool = False) -> None:
@@ -573,6 +643,9 @@ Examples:
 
         total_failures = sum(len(v) for v in conversion_failures.values())
 
+        # Sections present in the source config that this tool does not convert
+        not_converted = collect_not_converted(fg_config)
+
         summary = {
             "conversion_summary": {
                 "target_platform": "panos",
@@ -607,6 +680,7 @@ Examples:
                 "total_failures": total_failures,
             },
             "conversion_failures": conversion_failures,
+            "not_converted": not_converted,
         }
         write_json_file(summary_output, summary, pretty=True)
         print(f"[OK] Summary saved to: {summary_output}")
@@ -663,6 +737,9 @@ Examples:
     print("\nThis order ensures referenced objects exist before importing")
     print("objects that reference them.")
     print("\n" + "=" * 60)
+
+    # Last, so it is the final thing on screen. Silent when nothing was found.
+    print_not_converted(not_converted)
 
     return 0
 

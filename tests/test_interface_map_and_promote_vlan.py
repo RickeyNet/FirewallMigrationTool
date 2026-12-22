@@ -186,7 +186,6 @@ class _Var:
 
 
 def _make_row(iface, action, target="Port-Channel", members="", vlan=""):
-    import gui_app
     return {
         "iface_var": _Var(iface),
         "action_var": _Var(action),

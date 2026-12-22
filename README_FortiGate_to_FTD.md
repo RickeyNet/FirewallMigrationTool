@@ -547,6 +547,8 @@ python FortiGateToFTDTool/ftd_api_importer.py --host 192.168.1.1 -u admin --depl
 | `--deploy`        | Deploy changes after import                                  |
 | `--skip-verify`   | Skip SSL certificate verification (default: true)            |
 | `--debug`         | Show API request/response payloads                           |
+| `-q`, `--quiet`   | Print only `[FAIL]` lines, phase headings and the final summary |
+| `-v`, `--verbose` | Print more detail: `-v` adds each API request and each item's result, `-vv` also turns on debug output |
 | `--workers`       | Max concurrent threads for address/service imports (1-32, default: 6) |
 | `--json-report`   | Write a run summary to a JSON file                           |
 | `--validate-only` | Authenticate and probe endpoints without importing           |
@@ -559,9 +561,9 @@ python FortiGateToFTDTool/ftd_api_importer.py --host 192.168.1.1 -u admin --depl
 | `--file`          | Import a specific JSON file (overrides `--base`/`--only`)    |
 | `--type`          | Object type for `--file` (required with `--file`)           |
 
-**Selective import flags:** `--only-physical-interfaces`, `--only-etherchannels`, `--only-subinterfaces`, `--only-bridge-groups`, `--only-security-zones`, `--only-address-objects`, `--only-address-groups`, `--only-service-objects`, `--only-service-groups`, `--only-routes`, `--only-rules`.
+**Selective import flags:** `--only-physical-interfaces`, `--only-etherchannels`, `--only-subinterfaces`, `--only-bridge-groups`, `--only-security-zones`, `--only-address-objects`, `--only-address-groups`, `--only-service-objects`, `--only-service-groups`, `--only-routes`, `--only-nat-rules`, `--only-rules`.
 
-**`--type` choices (for `--file`):** `address-objects`, `address-groups`, `service-objects`, `service-groups`, `routes`, `rules`, `security-zones`, `physical-interfaces`, `etherchannels`, `bridge-groups`, `subinterfaces`.
+**`--type` choices (for `--file`):** `address-objects`, `address-groups`, `service-objects`, `service-groups`, `routes`, `nat-rules`, `rules`, `security-zones`, `physical-interfaces`, `etherchannels`, `bridge-groups`, `subinterfaces`.
 
 ---
 
@@ -619,6 +621,7 @@ python FortiGateToFTDTool/ftd_api_cleanup.py --host 192.168.1.1 -u admin --delet
 | `--delete-service-objects` / `--delete-service-groups` | Delete port objects / groups |
 | `--delete-security-zones` | Delete security zones |
 | `--delete-routes` / `--delete-rules` | Delete static routes / access rules |
+| `--delete-nat-rules` | Delete NAT rules (object NAT and manual NAT); included in `--delete-all` |
 | `--delete-snmp` | Delete SNMP hosts and users |
 | `--delete-subinterfaces` / `--delete-etherchannels` / `--delete-bridge-groups` | Delete those interface types |
 | `--reset-physical-interfaces` | Reset physical interfaces to defaults (cannot delete) |

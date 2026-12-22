@@ -1,5 +1,50 @@
 # Release Notes
 
+## v1.7.0 (unreleased)
+
+### Overview
+
+Work in progress since v1.6.0; the application version is still 1.6.0 until this is released. FortiGate conversions now report the source sections they do not convert, the FTD importer and cleanup scripts gained quiet and verbose output levels, the importer can push NAT rules, and the GUI's Convert, Import, Cleanup, Config Viewer and Help tabs follow the selected source and target more closely.
+
+### New Features
+
+**"Not converted" report for FortiGate sources**
+
+- FortiGate -> Cisco FTD and FortiGate -> Palo Alto conversions now list the source sections that were NOT CONVERTED (for example VIPs, IP pools and policy NAT). The list is printed after the normal console output, written to the `not_converted` key of `*_summary.json`, and shown in a warning dialog in the GUI when the conversion ends. New module `FortiGateToFTDTool/unsupported_report.py`, added to the `hidden_imports` of every build profile.
+
+**Output verbosity for the FTD importer and cleanup scripts (`-q` / `-v`)**
+
+- `ftd_api_importer.py` and `ftd_api_cleanup.py` accept `-q/--quiet` and a repeatable `-v/--verbose`. Quiet prints only `[FAIL]` lines, phase headings and the summaries; `-v` adds each API request (and, for the importer, each item's result); `-vv` also turns on debug output. Default output is unchanged. Both scripts share one level-aware output helper in `FortiGateToFTDTool/common.py`.
+- The login, token-refresh, deployment-polling and `--validate-only` messages printed by the shared FTD client (`ftd_api_base.py`) follow the same levels: quiet hides the login banner, deployment state changes and the per-endpoint `[OK]` lines, and keeps failures, the deployment result and the validation result. Default output is unchanged.
+
+**NAT rule import step in the FTD importer**
+
+- The importer can push a `{base}_nat_rules.json` file to FDM, with `--only-nat-rules` for selective import and `nat-rules` as a `--type` choice for `--file`. Created, updated, failed and skipped NAT rules are counted in the import summary. The FortiGate converters do not generate NAT rules yet; that work is designed in `docs/design/nat-conversion.md`.
+
+**Config Viewer: FortiGate `.conf` output and "Open File..."**
+
+- The Config Viewer lists FortiGate `{base}.conf` output alongside the `{base}_*.json` files, and a new **Open File...** button shows any single text file (FortiGate YAML, Palo Alto XML, Cisco ASA text, FTD JSON exports). Files in any encoding display, the folder and base name follow the chosen target and the last conversion, and base names are matched as plain text. The audit behind these changes is in `docs/config-viewer-audit.md`.
+
+### Improvements
+
+**GUI follows the selected source and target**
+
+- **Convert tab input label** - The source file field is labelled by source and format: "FortiGate Config (YAML)", "Cisco ASA Config (Text)", "Palo Alto Config (XML)" or "Cisco FTD Config (JSON)". A Cisco FTD source read over the live API keeps "FTD Host / IP".
+- **Import tab Selective Import** - The checkbox list is shown for a Cisco FTD target only; a Palo Alto PAN-OS import always pushes every object type, so the section is hidden for that target. FTD selections are kept when switching targets and back.
+- **Cleanup tab What to Delete** - The checkbox list follows the target and shows only what that target's cleanup can delete. Each target keeps its own ticks, only the selected target's flags are sent, and the confirmation dialog lists exactly the object types that will be deleted.
+- **FTD JSON file hint** - A one-line hint sits under the "Use JSON config file instead of live FDM API" checkbox and is shown and hidden with it.
+- **Window title** - The title template is simpler, for example "Firewall Migration Tool - FortiGate → Cisco FTD v1.6.0".
+- **Help tab** - Describes the "HA Port (optional) / FTD Username" field with both of its jobs, gained Palo Alto -> FortiGate and Cisco FTD -> FortiGate sections, lists the FTD JSON section keys that are read, and its list of pairs, input fields and sections follows the build profile.
+
+**Documentation**
+
+- `README.md` and `README_FortiGate_to_FTD.md` cover the new `-q`/`-v` options, the NAT import flags, the per-target Selective Import and Cleanup lists, and the Config Viewer changes. `TODO.md` marks the finished items and notes that the per-object source -> target diff is still open.
+
+**Project checks**
+
+- Added `ruff.toml`, which pins the lint rule set (pyflakes plus the pycodestyle error subsets E4/E7/E9) so `python -m ruff check .` gives the same result on any ruff version, and fixed the five findings it reported (two f-strings without placeholders, an ambiguous variable name, two unused imports in tests).
+- New tests cover the items above: `test_unsupported_report.py`, `test_pa_converter_not_converted.py`, `test_ftd_importer_verbosity.py`, `test_ftd_cleanup_verbosity.py`, `test_ftd_nat_import.py`, and the `test_gui_*` files for the window title, input label, selective import, cleanup options, FTD file hint, help text, config viewer and not-converted notice.
+
 ## v1.6.0 - Interface Map/Assign, Disabled Rule Export, ICMP Ping Migration, Simulation Theme
 
 ### Overview

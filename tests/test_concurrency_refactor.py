@@ -343,8 +343,8 @@ def test_importer_validate_endpoints_all_ok() -> None:
     client.session = session  # pyright: ignore[reportAttributeAccessIssue]
 
     assert client.validate_endpoints() is True
-    # Should have probed 11 endpoints
-    assert len(session.calls) == 11
+    # Should have probed 13 endpoints (11 plus the two NAT containers)
+    assert len(session.calls) == 13
 
 
 def test_importer_validate_endpoints_partial_fail() -> None:
@@ -366,7 +366,7 @@ def test_cleanup_validate_endpoints_all_ok() -> None:
     client.session = session  # pyright: ignore[reportAttributeAccessIssue]
 
     assert client.validate_endpoints() is True
-    assert len(session.calls) == 11
+    assert len(session.calls) == 13
 
 
 def test_cleanup_validate_endpoints_partial_fail() -> None:

@@ -4,7 +4,7 @@ Covers action mapping, zone lookup strategies, service expansion,
 address group type detection, and "any"/"all" filtering. Fail-closed
 and disabled-rule routing are covered in test_converter_fixes.py.
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from policy_converter import PolicyConverter  # noqa: E402
 

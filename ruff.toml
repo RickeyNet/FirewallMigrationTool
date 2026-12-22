@@ -1,0 +1,9 @@
+# Lint rules for `python -m ruff check .`
+#
+# Pinned explicitly so the result does not depend on which ruff version is
+# installed (newer releases enable a much larger default rule set). This is
+# the rule set the code base was written against: pyflakes (F) plus the
+# pycodestyle error subsets E4/E7/E9. The existing `# noqa: E402` comments
+# on the sys.path-dependent imports rely on E402 being enabled.
+[lint]
+select = ["E4", "E7", "E9", "F"]

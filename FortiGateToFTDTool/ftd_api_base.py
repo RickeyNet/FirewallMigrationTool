@@ -16,6 +16,7 @@ from requests.structures import CaseInsensitiveDict
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from flair import flair
+from common import QUIET, NORMAL, out as _out
 
 # Disable SSL warnings for self-signed certificates
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -32,6 +33,8 @@ _FDM_ENDPOINTS = [
     ("/object/udpports", "UDP Port Objects"),
     ("/object/portgroups", "Port Groups"),
     ("/devices/default/routing/virtualrouters", "Virtual Routers"),
+    ("/policy/objectnatpolicies", "Object NAT Policies"),
+    ("/policy/manualnatpolicies", "Manual NAT Policies"),
     ("/policy/accesspolicies/default/accessrules", "Access Rules"),
 ]
 
@@ -137,9 +140,9 @@ class FTDBaseClient:
         Returns:
             True if authentication successful, False otherwise.
         """
-        print(f"\n{'='*60}")
-        print(f"Authenticating to FTD at {self.host}")
-        print(f"{'='*60}")
+        _out(NORMAL, f"\n{'='*60}")
+        _out(NORMAL, f"Authenticating to FTD at {self.host}")
+        _out(NORMAL, f"{'='*60}")
 
         auth_url = f"{self.base_url}/fdm/token"
 
@@ -166,18 +169,18 @@ class FTDBaseClient:
 
                 self._set_auth_headers()
 
-                print(flair("auth", "OK"))
+                _out(NORMAL, flair("auth", "OK"))
                 return True
             else:
                 # Never dump raw response.text - FDM error replies can echo
                 # submitted form fields including the password. Extract the
                 # description if it's structured JSON; otherwise just the code.
                 detail = self._safe_auth_error(response)
-                print(flair("auth", "FAIL", detail=f"HTTP {response.status_code}: {detail}"))
+                _out(QUIET, flair("auth", "FAIL", detail=f"HTTP {response.status_code}: {detail}"))
                 return False
 
         except requests.exceptions.RequestException as e:
-            print(flair("auth", "FAIL", detail=f"connection error: {self._scrub_secrets(str(e))}"))
+            _out(QUIET, flair("auth", "FAIL", detail=f"connection error: {self._scrub_secrets(str(e))}"))
             return False
 
     def _safe_auth_error(self, response: requests.Response) -> str:
@@ -243,7 +246,7 @@ class FTDBaseClient:
                         self.refresh_token = tokens.get("refresh_token")
                         self._set_auth_headers()
                         self._last_refresh_time = time.time()
-                        print("  [AUTH] Token refreshed via refresh_token grant.")
+                        _out(NORMAL, "  [AUTH] Token refreshed via refresh_token grant.", fresh_line=True)
                         return True
                 except requests.exceptions.RequestException:
                     pass
@@ -262,11 +265,11 @@ class FTDBaseClient:
                     self.refresh_token = tokens.get("refresh_token")
                     self._set_auth_headers()
                     self._last_refresh_time = time.time()
-                    print("  [AUTH] Token refreshed via password re-authentication.")
+                    _out(NORMAL, "  [AUTH] Token refreshed via password re-authentication.", fresh_line=True)
                     return True
-                print(f"  [AUTH] Token refresh failed: HTTP {resp.status_code}")
+                _out(QUIET, f"  [AUTH] Token refresh failed: HTTP {resp.status_code}", fresh_line=True)
             except requests.exceptions.RequestException as e:
-                print(f"  [AUTH] Token refresh error: {e}")
+                _out(QUIET, f"  [AUTH] Token refresh error: {e}", fresh_line=True)
 
             return False
 
@@ -418,22 +421,22 @@ class FTDBaseClient:
                     state = str(data.get("state", "")).upper()
                     if state != last_state:
                         elapsed = int(time.time() - start)
-                        print(f"  Deployment state: {state or 'UNKNOWN'} ({elapsed}s elapsed)")
+                        _out(NORMAL, f"  Deployment state: {state or 'UNKNOWN'} ({elapsed}s elapsed)")
                         last_state = state
                     if state in self._DEPLOY_SUCCESS_STATES:
-                        print("  Deployment completed successfully.")
+                        _out(QUIET, "  Deployment completed successfully.")
                         return True
                     if state in self._DEPLOY_FAILURE_STATES:
                         detail = str(data.get("statusMessage") or state)
-                        print(f"  Deployment failed: {detail}")
+                        _out(QUIET, f"  Deployment failed: {detail}")
                         return False
                 else:
-                    print(f"  Deployment status check failed: HTTP {resp.status_code}")
+                    _out(QUIET, f"  Deployment status check failed: HTTP {resp.status_code}")
             except (requests.exceptions.RequestException, ValueError, TypeError, KeyError) as e:
-                print(f"  Deployment status check error: {e}")
+                _out(QUIET, f"  Deployment status check error: {e}")
             time.sleep(interval)
-        print(f"  Deployment did not reach a terminal state within {int(timeout)}s - "
-              "check the FDM web interface for status.")
+        _out(QUIET, f"  Deployment did not reach a terminal state within {int(timeout)}s - "
+                    "check the FDM web interface for status.")
         return False
 
     def start_and_wait_deployment(self, response: requests.Response) -> bool:
@@ -450,8 +453,8 @@ class FTDBaseClient:
         except (ValueError, TypeError, AttributeError):
             dep_id = None
         if not dep_id:
-            print("  Deployment initiated, but no task id was returned - "
-                  "check FDM web interface for status.")
+            _out(QUIET, "  Deployment initiated, but no task id was returned - "
+                        "check FDM web interface for status.")
             return True
         return self.poll_deployment(str(dep_id))
 
@@ -467,9 +470,9 @@ class FTDBaseClient:
         Returns:
             True if all endpoints are reachable, False otherwise.
         """
-        print(f"\n{'='*60}")
-        print("ENDPOINT VALIDATION")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "ENDPOINT VALIDATION")
+        _out(QUIET, f"{'='*60}")
 
         all_ok = True
         for path, label in _FDM_ENDPOINTS:
@@ -479,20 +482,20 @@ class FTDBaseClient:
                 if resp.status_code == 200:
                     data = resp.json()
                     count = data.get("paging", {}).get("count", "?")
-                    print(f"  {flair('validate', 'OK', f'{label:<25}', f'{count} objects')}")
+                    _out(NORMAL, f"  {flair('validate', 'OK', f'{label:<25}', f'{count} objects')}")
                 else:
-                    print(f"  {flair('validate', 'FAIL', f'{label:<25}', f'HTTP {resp.status_code}')}")
+                    _out(QUIET, f"  {flair('validate', 'FAIL', f'{label:<25}', f'HTTP {resp.status_code}')}")
                     all_ok = False
             except requests.exceptions.RequestException as e:
-                print(f"  {flair('validate', 'FAIL', f'{label:<25}', str(e))}")
+                _out(QUIET, f"  {flair('validate', 'FAIL', f'{label:<25}', str(e))}")
                 all_ok = False
 
-        print(f"{'='*60}")
+        _out(QUIET, f"{'='*60}")
         if all_ok:
-            print("All endpoints reachable.")
+            _out(QUIET, "All endpoints reachable.")
         else:
-            print("Some endpoints failed. Review errors above before proceeding.")
-        print(f"{'='*60}")
+            _out(QUIET, "Some endpoints failed. Review errors above before proceeding.")
+        _out(QUIET, f"{'='*60}")
         return all_ok
 
     # ------------------------------------------------------------------

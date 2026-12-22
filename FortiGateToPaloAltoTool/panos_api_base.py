@@ -369,7 +369,7 @@ class PANOSBaseClient:
                         if details is not None:
                             lines = details.findall(".//line")
                             detail_text = " ".join(
-                                l.text for l in lines if l.text
+                                ln.text for ln in lines if ln.text
                             )
                         return False, f"Commit failed: {detail_text or 'unknown error'}"
 

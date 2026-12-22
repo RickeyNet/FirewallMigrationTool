@@ -824,6 +824,8 @@ python FortiGateToFTDTool/ftd_api_importer.py --host 192.168.1.1 -u admin --depl
 | `--deploy`        | Deploy changes after import                                  |
 | `--skip-verify`   | Skip SSL certificate verification (default: true)            |
 | `--debug`         | Enable debug output showing API payloads                     |
+| `-q`, `--quiet`   | Print only `[FAIL]` lines, phase headings and the final summary |
+| `-v`, `--verbose` | Print more detail: `-v` adds each API request and each item's result, `-vv` also turns on debug output |
 | `--workers`       | Max concurrent threads for address/service imports (1-32, default: 6) |
 | `--json-report`   | Write run summary to a JSON file                             |
 | `--validate-only` | Authenticate and probe endpoints without importing           |
@@ -1088,6 +1090,8 @@ python FortiGateToFTDTool/ftd_api_cleanup.py --host 192.168.1.1 -u admin --delet
 | `--validate-only` | Authenticate and probe endpoints without deleting anything |
 | `--json-report` | Write the cleanup summary to a JSON file |
 | `--workers` | Concurrent threads for object/route deletion (1-32, default: 6) |
+| `-q`, `--quiet` | Print only `[FAIL]` lines, phase headings and the summaries of what was deleted |
+| `-v`, `--verbose` | Print more detail: `-v` adds each API request, `-vv` also turns on debug output |
 | `--max-attempts` / `--base-backoff` / `--max-jitter` / `--delay` | Retry/backoff tuning (same defaults as the importer) |
 
 ### Cleanup Password Protection
@@ -1584,7 +1588,7 @@ This tab converts a source firewall configuration file into JSON files ready for
 
 | Field | Description |
 |-------|-------------|
-| **Input YAML / Input Config** | Path to the source configuration file. FortiGate uses YAML format; Cisco ASA uses plain text. Click **Browse...** to select. |
+| **&lt;Source&gt; Config (&lt;format&gt;)** | Path to the source configuration file. The label names the selected source and its format: **FortiGate Config (YAML)**, **Cisco ASA Config (Text)**, **Palo Alto Config (XML)** or **Cisco FTD Config (JSON)**. A Cisco FTD source read over the live API shows **FTD Host / IP** instead. Click **Browse...** to select. |
 | **Output Directory** | Folder where generated JSON files will be saved. Defaults to the application directory. |
 | **Output Base Name** | Prefix for all generated JSON files (e.g., `ftd_config` produces `ftd_config_address_objects.json`, etc.). Defaults to `ftd_config` for FTD or `pa_config` for PAN-OS. |
 | **Target Model** | The specific hardware model you are migrating to. This controls port mapping and interface counts. |
@@ -1593,7 +1597,7 @@ This tab converts a source firewall configuration file into JSON files ready for
 
 #### How to Run a Conversion
 
-1. Click **Browse...** next to "Input YAML" and select your source configuration file.
+1. Click **Browse...** next to the source config field (for example "FortiGate Config (YAML)") and select your source configuration file.
 2. Click **Browse...** next to "Output Directory" to choose where JSON files will be saved (or leave the default).
 3. Optionally change the **Output Base Name** if you want a custom file prefix.
 4. Select your **Target Model** from the dropdown.
@@ -1631,6 +1635,8 @@ This tab imports the converted JSON files into the target firewall appliance via
 
 #### Selective Import
 
+The checkbox list follows the selected target. It is shown for a **Cisco FTD** target only: a **Palo Alto PAN-OS** import always pushes every object type, so the section is hidden for that target. Your FTD selections are kept if you switch targets and come back.
+
 By default, all object types are imported. To import only specific types, check one or more boxes:
 
 | Checkbox | What It Imports |
@@ -1655,7 +1661,7 @@ By default, all object types are imported. To import only specific types, check 
 2. Set the **Config Directory** to the folder containing your converted JSON files.
 3. Verify the **JSON Base Name** matches what was used during conversion.
 4. Optionally adjust **Workers** (FTD only) for concurrency tuning.
-5. Optionally check specific object types under **Selective Import**, or leave all unchecked to import everything.
+5. Optionally (FTD only) check specific object types under **Selective Import**, or leave all unchecked to import everything.
 6. Check **Deploy after import** if you want the configuration activated immediately.
 7. Click **Start Import**.
 8. Monitor progress in the output console. The tool reports each object as it is created or skipped (if it already exists).
@@ -1689,7 +1695,7 @@ This tab deletes imported objects from the target appliance, useful for rollback
 | Option | Description |
 |--------|-------------|
 | **Delete ALL custom objects** | Master checkbox: selects all object types for deletion. |
-| Individual checkboxes | Delete specific object types: Access Rules, Static Routes, Subinterfaces, EtherChannels, Security Zones, Bridge Groups, Service Groups, Service Objects, Address Groups, Address Objects, SNMP Hosts & Users, Physical Interfaces (reset to defaults). |
+| Individual checkboxes | Delete specific object types. The list follows the target platform and shows only what its cleanup can delete. **Cisco FTD:** Access Rules, Static Routes, Subinterfaces, EtherChannels, Security Zones, Bridge Groups, Service Groups, Service Objects, Address Groups, Address Objects, SNMP Hosts & Users, Physical Interfaces (reset to defaults). **Palo Alto PAN-OS:** Security Rules, Static Routes, Zones, Service Groups, Service Objects, Address Groups, Address Objects, Interfaces (deletes VLAN and aggregate interfaces, resets ethernet interfaces). |
 
 #### Flags
 
@@ -1708,7 +1714,7 @@ This tab deletes imported objects from the target appliance, useful for rollback
 4. **Check "Dry run" first** to preview what will be deleted without making changes.
 5. Click **Start Cleanup**.
 6. Enter the **cleanup password** when prompted (see [Cleanup Password Protection](#cleanup-password-protection)).
-7. A confirmation dialog will appear for destructive operations. Review and confirm.
+7. A confirmation dialog lists exactly the object types that will be deleted from the selected target. Review and confirm.
 8. Monitor the output console for progress and results.
 9. Once satisfied with the dry-run output, uncheck "Dry run" and run again to perform the actual deletion.
 
@@ -1780,21 +1786,21 @@ This tab pushes a STIG-compliant SNMPv3 configuration to an FDM-managed FTD. FDM
 
 ### Tab 5: Config Viewer
 
-This tab lets you browse and search the generated JSON configuration files without leaving the application.
+This tab lets you browse and search the converted files (FTD / PAN-OS JSON and FortiGate `.conf`) without leaving the application. **Open File...** shows any single text file, such as a FortiGate YAML, Palo Alto XML, Cisco ASA or FTD JSON source file.
 
 #### Fields
 
 | Field | Description |
 |-------|-------------|
-| **Config Directory** | Folder containing JSON files. Click **Browse...** to select. |
-| **JSON Base Name** | The base name prefix used during conversion (e.g., `ftd_config`). |
+| **Config Directory** | Folder containing the converted files. Click **Browse...** to select. |
+| **Base Name** | The base name used during conversion (e.g., `ftd_config`, `pa_config` or `fg_config`). It finds the `{base}_*.json` files and the FortiGate `{base}.conf` file. |
 
 #### How to Use the Config Viewer
 
-1. Set the **Config Directory** to the folder with your converted JSON files.
-2. Enter the **JSON Base Name** (e.g., `ftd_config` or `pa_config`).
-3. Click **Load Files**. The left pane populates with all matching `{base}_*.json` files.
-4. Click any file in the left pane to display its contents (auto-formatted as pretty-printed JSON) in the right pane.
+1. Set the **Config Directory** to the folder with your converted files.
+2. Enter the **Base Name** (e.g., `ftd_config`, `pa_config` or `fg_config`).
+3. Click **Load Files**. The left pane populates with all matching `{base}_*.json` files and `{base}.conf`. Starting a conversion fills in the folder and base name for you. To view any other file, click **Open File...**.
+4. Click any file in the left pane to display its contents in the right pane. JSON is auto-formatted (pretty-printed); FortiGate `.conf` and other text files are shown as they are.
 5. Use the **Search** bar to find text within the displayed file:
    - Type a search term and press **Enter** or click **Find Next**.
    - Click **Find Prev** to search backward.
@@ -1825,7 +1831,7 @@ The theme dropdown in the top-right corner switches the entire application's col
 - **Status bar:** The bottom of the window shows the current status (Ready, Running, Cancelled, or Done).
 - **Output console:** Each tab has its own output console. Console text is read-only but can be selected and copied. Use **Clear Output** to reset it.
 - **Config directory consistency:** The Convert tab's output directory and the Import tab's config directory should point to the same folder.
-- **Base name consistency:** The output base name in the Convert tab must match the JSON base name in the Import and Config Viewer tabs.
+- **Base name consistency:** The output base name in the Convert tab must match the JSON base name in the Import tab and the base name in the Config Viewer tab.
 - **Credential reuse:** The Import and Cleanup tabs have separate credential fields. Credentials are not shared between tabs.
 - **Compiled executable:** When running from the `.exe`, all functionality is identical. No Python installation is needed on the target machine.
 

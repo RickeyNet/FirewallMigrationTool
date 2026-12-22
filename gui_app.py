@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 import threading
 import ctypes
+import functools
 import sys
 import os
 import re
@@ -288,6 +289,252 @@ SUPPORTED_PAIRS_TEXT = _profile_text(
 
 APP_TITLE_OVERRIDE = _profile_text("app_title")
 
+# ---------------------------------------------------------------------------
+# Conversion directions and their Help tab text
+# ---------------------------------------------------------------------------
+# Every source -> target pair the tool can convert, in the order Help lists
+# them. A build profile narrows the list through its source/target platforms.
+CONVERSION_DIRECTIONS: Tuple[Tuple[str, str], ...] = (
+    ("FortiGate", "Cisco FTD"),
+    ("FortiGate", "Palo Alto PAN-OS"),
+    ("Cisco ASA", "Palo Alto PAN-OS"),
+    ("Palo Alto", "FortiGate"),
+    ("Cisco FTD", "FortiGate"),
+)
+
+# One line per direction for the Help overview: what goes in, what comes out.
+HELP_DIRECTION_SUMMARIES = {
+    ("FortiGate", "Cisco FTD"):
+        "FortiGate YAML backup in; JSON files out, pushed by the Import tab "
+        "over the FDM REST API.",
+    ("FortiGate", "Palo Alto PAN-OS"):
+        "FortiGate YAML backup in; JSON files out, pushed by the Import tab "
+        "over the PAN-OS XML API.",
+    ("Cisco ASA", "Palo Alto PAN-OS"):
+        "ASA text config in; JSON files out, pushed by the Import tab over "
+        "the PAN-OS XML API.",
+    ("Palo Alto", "FortiGate"):
+        "PAN-OS XML config in; one FortiGate CLI .conf file out, pasted into "
+        "the FortiGate CLI.",
+    ("Cisco FTD", "FortiGate"):
+        "live FDM API or a JSON config file in; one FortiGate CLI .conf "
+        "file out.",
+}
+
+# Help text for the two FortiGate-target directions: (heading, [(sub-heading,
+# [bullet, ...]), ...]). Written from PaloAltoToFortiGateTool/fg_converter.py
+# and CiscoFTDToFortiGateTool/fg_ftd_converter.py (and the modules they call).
+HELP_DIRECTION_DETAILS = {
+    ("Palo Alto", "FortiGate"): [
+        ("Input needed", [
+            "A PAN-OS configuration exported as XML (the running config). "
+            "Browse to it in the Palo Alto Config (XML) field. No connection "
+            "to either firewall is made.",
+            "Objects and rules are read from vsys1 (the first vsys if there "
+            "is no vsys1), plus shared address and service objects and "
+            "groups; a vsys object replaces a shared one of the same name.",
+            "Target Model and the HA Port field are not used.",
+        ]),
+        ("What is converted", [
+            "Address objects: IP/netmask, IP range and FQDN.",
+            "Address groups (static), nested groups included.",
+            "Service objects: TCP and UDP, with port lists, ranges and "
+            "source ports. A NAME_TCP / NAME_UDP pair is also offered as one "
+            "combined TCP+UDP service.",
+            "Service groups.",
+            "Security rules, in order, as firewall policies: zones become "
+            "the source and destination interfaces, allow becomes accept, "
+            "every other action becomes deny, and disabled rules stay "
+            "disabled. Service application-default becomes ALL.",
+            "Zones, with their member interfaces.",
+            "VLAN subinterfaces and loopback interfaces, with primary and "
+            "secondary IPs.",
+            "IPv4 static routes from every virtual router (destination, "
+            "next-hop IP, interface, metric as distance).",
+        ]),
+        ("What is not converted", [
+            "Physical interfaces are written as commented # MANUAL: blocks, "
+            "because FortiGate ports cannot be created. Apply each block to "
+            "the matching FortiGate port yourself, and fix the parent "
+            "interface of each VLAN to match.",
+            "Aggregate-ethernet, VLAN (SVI) and tunnel interfaces are "
+            "skipped and listed in the console.",
+            "Dynamic (tag-based) address groups, address objects of any "
+            "other type, and services that are not TCP or UDP are skipped.",
+            "App-ID: FortiGate policies cannot match applications. A rule "
+            "that names applications and a specific service is converted "
+            "with the application limit dropped (noted in its comment); "
+            "with service any or application-default it is written "
+            "disabled for you to review.",
+            "A rule whose addresses or services were all skipped is written "
+            "disabled, never widened to all / ALL.",
+            "NAT rules, security profiles, schedules, users, and anything "
+            "not listed above are not read. Every policy gets the schedule "
+            "always.",
+            "Routes with no destination, or with neither a next hop nor an "
+            "interface, are skipped.",
+        ]),
+        ("Applying the output", [
+            "The result is one {base}.conf file. Paste it into the "
+            "FortiGate CLI: it has no #config-version= header, so System "
+            "\u2192 Configuration \u2192 Restore will not accept it.",
+            "Names longer than FortiGate allows (15 characters for "
+            "interfaces, 35 for policies) are shortened; references follow "
+            "the new names.",
+        ]),
+    ],
+    ("Cisco FTD", "FortiGate"): [
+        ("Input needed", [
+            "Live API: the FTD's Host / IP, the FTD username (the field "
+            "labelled FTD Username; blank means admin) and the password you "
+            "are asked for when the conversion starts. The device is only "
+            "read, over the FDM REST API, and its certificate is not "
+            "verified.",
+            "File mode: tick Use JSON config file and browse to a JSON file "
+            "holding the same sections (see Input Field by Source above). "
+            "No connection is made.",
+            "Target Model is not used.",
+        ]),
+        ("What is converted", [
+            "Physical interfaces, EtherChannels (as aggregate interfaces "
+            "with their members) and VLAN subinterfaces: IP and mask or "
+            "DHCP, logical name as the alias, and shut-down state.",
+            "Security zones, with the interfaces assigned to them.",
+            "Network objects: host, network, range and FQDN.",
+            "Network groups, nested groups included. Addresses typed "
+            "straight into a group or rule become their own address "
+            "objects.",
+            "TCP, UDP, ICMPv4 and ICMPv6 port objects. A NAME_TCP / "
+            "NAME_UDP pair on the same port is merged into one service.",
+            "Port groups, as service groups.",
+            "Access rules, in order, as firewall policies: PERMIT and TRUST "
+            "become accept, anything else deny; zones, networks, "
+            "destination ports, logging and the enabled state are kept. A "
+            "rule with no zones uses any.",
+            "Static routes (destination, gateway, interface, metric as "
+            "distance).",
+        ]),
+        ("What is not converted", [
+            "Source ports on a rule are ignored, with a warning in the "
+            "console; the policy matches on destination ports only.",
+            "A rule whose source addresses, destination addresses or "
+            "services could not be resolved is written disabled with a "
+            "MIGRATION-REVIEW comment, never widened to all / ALL.",
+            "Network objects of another type, ranges without a start and "
+            "end, ICMP objects of an unknown type, and groups left with no "
+            "members are skipped and listed in the console.",
+            "Routes whose gateway or network object cannot be resolved are "
+            "skipped.",
+            "NAT, bridge groups, VPN, users, application / URL / intrusion "
+            "settings on a rule, and anything not listed above are not "
+            "read. Every policy gets the schedule always.",
+            "Interfaces are named after their FTD logical name (or the "
+            "hardware name, Ethernet1/1 becoming Ethernet1_1, when there is "
+            "none). Match them to the real FortiGate ports before applying.",
+        ]),
+        ("Applying the output", [
+            "The result is one {base}.conf file. Its header describes two "
+            "ways to apply it: paste the blocks into the FortiGate CLI, or "
+            "System \u2192 Configuration \u2192 Restore.",
+        ]),
+    ],
+}
+
+
+def help_directions(
+    sources: Optional[List[str]] = None,
+    targets: Optional[List[str]] = None,
+) -> List[Tuple[str, str]]:
+    """Return the conversion directions this build includes, in Help order.
+
+    Defaults to the running build profile's source and target platforms, so
+    a restricted build only gets help for the pairs it ships.
+    """
+    sources = SOURCE_PLATFORM_LIST if sources is None else sources
+    targets = PLATFORM_LIST if targets is None else targets
+    return [
+        (s, t) for s, t in CONVERSION_DIRECTIONS if s in sources and t in targets
+    ]
+
+
+def help_direction_title(source: str, target: str) -> str:
+    return f"{source} \u2192 {target}"
+
+
+def help_overview_segments(
+    directions: List[Tuple[str, str]],
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """Styled (text, tags) pieces for the Help overview's list of pairs."""
+    segments: List[Tuple[str, Tuple[str, ...]]] = []
+    for source, target in directions:
+        segments.append(("\u2022  ", ("bullet",)))
+        segments.append((help_direction_title(source, target), ("bold",)))
+        summary = HELP_DIRECTION_SUMMARIES.get((source, target), "")
+        segments.append(
+            (f": {summary}\n" if summary else "\n", ("bullet",))
+        )
+    return segments
+
+
+def help_direction_segments(
+    directions: List[Tuple[str, str]],
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """Styled (text, tags) pieces for the per-direction Help sections."""
+    segments: List[Tuple[str, Tuple[str, ...]]] = []
+    for direction in directions:
+        details = HELP_DIRECTION_DETAILS.get(direction)
+        if not details:
+            continue
+        segments.append((help_direction_title(*direction) + "\n", ("h2",)))
+        for heading, bullets in details:
+            segments.append((heading + "\n", ("bold",)))
+            for bullet in bullets:
+                segments.append((f"\u2022  {bullet}\n", ("bullet",)))
+            segments.append(("\n", ()))
+    return segments
+
+
+def help_shared_field_segments(
+    directions: List[Tuple[str, str]],
+) -> List[Tuple[str, Tuple[str, ...]]]:
+    """Help text for the Convert field that is the HA port or FTD username.
+
+    One entry field serves both: its label reads "HA Port (optional):" with
+    an FTD target and "FTD Username:" with an FTD source.
+    """
+    ha = any(t == "Cisco FTD" for _s, t in directions)
+    user = any(s == "Cisco FTD" for s, _t in directions)
+    b = ("bullet",)
+    out: List[Tuple[str, Tuple[str, ...]]] = []
+    if ha and user:
+        out.append(("\u2022  HA Port (optional) / FTD Username: ", b))
+        out.append(("One field with two jobs; its label follows the pair "
+                    "you picked. With Cisco FTD as the ", b))
+        out.append(("target", ("italic",)))
+        out.append((" it is the optional HA port (e.g. ", b))
+        out.append(("Ethernet1/X", ("code",)))
+        out.append(("), kept free for high availability. With Cisco FTD as "
+                    "the ", b))
+        out.append(("source", ("italic",)))
+        out.append((" it is relabelled FTD Username and holds the account "
+                    "used to read the FTD over the live API (blank means ", b))
+        out.append(("admin", ("code",)))
+        out.append(("); it is not used in JSON file mode. For every other "
+                    "pair the field is disabled.\n", b))
+    elif user:
+        out.append(("\u2022  FTD Username: ", b))
+        out.append(("The account used to read the FTD over the live API "
+                    "(blank means ", b))
+        out.append(("admin", ("code",)))
+        out.append(("). Not used in JSON file mode.\n", b))
+    elif ha:
+        out.append(("\u2022  HA Port (optional): ", b))
+        out.append(("With Cisco FTD as the target, the port(s) kept free for "
+                    "high availability (e.g. ", b))
+        out.append(("Ethernet1/X", ("code",)))
+        out.append(("). Disabled for other targets.\n", b))
+    return out
+
 # Known auto-generated defaults for the "Output Base Name" field. When the field
 # holds any of these, platform changes may overwrite it; when the user has typed
 # a custom value, it is preserved.
@@ -296,52 +543,490 @@ DEFAULT_OUTPUT_BASES = {"", "ftd_config", "pa_config", "fg_config"}
 DEFAULT_DIR = APP_DIR
 
 
-def _profile_title(default: str) -> str:
-    if APP_TITLE_OVERRIDE:
-        return APP_TITLE_OVERRIDE.format(version=APP_VERSION)
-    return default
+# ---------------------------------------------------------------------------
+# Config Viewer helpers (no Tk needed, so they can be tested directly)
+# ---------------------------------------------------------------------------
+VIEWER_DEFAULT_BASE = "ftd_config"
+VIEWER_NOT_TEXT_MESSAGE = (
+    "This file is not text, so it cannot be shown here.\n\n"
+    "The Config Viewer shows text files: converted JSON and FortiGate .conf "
+    "output, and FortiGate YAML, Palo Alto XML, Cisco ASA text and FTD JSON "
+    "source files."
+)
+
+
+def find_viewer_files(config_dir: str, base: str) -> list[str]:
+    """Converted-output files for ``base`` in ``config_dir``.
+
+    Lists ``{base}_*.json`` (FTD / PAN-OS output) and ``{base}.conf``
+    (FortiGate output). The folder and base name are matched as plain text,
+    so names containing ``[``, ``]``, ``*`` or ``?`` work.
+    """
+    stem = os.path.join(glob.escape(config_dir), glob.escape(base))
+    files = sorted(glob.glob(stem + "_*.json"))
+    conf = os.path.join(config_dir, base + ".conf")
+    if os.path.isfile(conf):
+        files.append(conf)
+    return files
+
+
+def _decode_unmarked_utf16(data: bytes) -> str | None:
+    """Text of a UTF-16 file saved without a byte-order mark, else None.
+
+    Such text has its zero bytes on one side of each byte pair: the high
+    byte of every English letter, digit, space and line break. Binary files
+    scatter zero bytes on both sides, or decode to control characters.
+    """
+    if len(data) < 2 or len(data) % 2:
+        return None
+    pairs = len(data) // 2
+    first_zeros = data[0::2].count(0)
+    second_zeros = data[1::2].count(0)
+    if second_zeros > first_zeros:
+        codec, many, few = "utf-16-le", second_zeros, first_zeros
+    else:
+        codec, many, few = "utf-16-be", first_zeros, second_zeros
+    # At least 3 in 10 pairs carry a zero on the usual side, and at most
+    # 1 in 50 on the other (characters such as U+0100 have a zero low byte).
+    if many * 10 < pairs * 3 or few * 50 > pairs:
+        return None
+    try:
+        text = data.decode(codec)
+    except UnicodeDecodeError:
+        return None
+    if any(ord(ch) < 32 and ch not in "\t\n\r\f" for ch in text):
+        return None
+    return text
+
+
+def read_viewer_file(filepath: str) -> str:
+    """Text to show in the Config Viewer for ``filepath``. Never raises.
+
+    JSON is re-indented (keeping non-English characters readable); any other
+    text is shown as it is. A byte-order mark is dropped, UTF-16 files are
+    decoded (with or without a byte-order mark), and bytes that are not valid UTF-8 are shown as replacement
+    characters instead of failing. Unreadable and non-text files give a
+    plain message.
+    """
+    try:
+        with open(filepath, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        return f"Could not read this file: {exc}"
+
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        raw = data.decode("utf-16", errors="replace")
+    elif b"\x00" in data:
+        unmarked = _decode_unmarked_utf16(data)
+        if unmarked is None:
+            return VIEWER_NOT_TEXT_MESSAGE
+        raw = unmarked
+    else:
+        try:
+            raw = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raw = data.decode("utf-8-sig", errors="replace")
+
+    try:
+        return json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return raw
+
+
+def follow_default_base(var: Any, name: str) -> None:
+    """Set ``var`` to ``name`` unless the user typed a name of their own.
+
+    ``var`` may be None (the tab that owns it is not built yet).
+    """
+    if var is not None and var.get().strip() in DEFAULT_OUTPUT_BASES:
+        var.set(name)
+
+# Top-level keys the Cisco FTD JSON config file may hold - the same list as
+# _SECTIONS in CiscoFTDToFortiGateTool/ftd_file_reader.py (a test keeps the
+# two in step). Each holds a list, or an FDM page {"items": [...]}.
+FTD_FILE_SECTIONS = (
+    "network_objects", "network_groups", "tcp_ports", "udp_ports",
+    "icmpv4_ports", "icmpv6_ports", "port_groups", "interfaces",
+    "etherchannel_interfaces", "security_zones", "static_routes",
+    "access_rules",
+)
+# One dim line under the "Use JSON config file" checkbox on the Convert tab.
+FTD_FILE_HINT = (
+    "One JSON object keyed by section (network_objects, access_rules, …), "
+    "saved from FTDReader.read_all() - see Help"
+)
+
+# Convert tab input-field label for each source platform. File inputs follow
+# one pattern, "<Source> Config (<format>):". A Cisco FTD source read over the
+# live API takes a host instead of a file, so it keeps its own wording.
+FTD_API_INPUT = "Cisco FTD (live API)"
+CONVERT_INPUT_LABELS = {
+    "FortiGate": "FortiGate Config (YAML):",
+    "Cisco ASA": "Cisco ASA Config (Text):",
+    "Palo Alto": "Palo Alto Config (XML):",
+    "Cisco FTD": "Cisco FTD Config (JSON):",
+    FTD_API_INPUT: "FTD Host / IP:",
+}
+
+
+def _convert_input_label(source: str, ftd_file_mode: bool = False) -> str:
+    """Return the Convert tab input label for a source platform.
+
+    ``ftd_file_mode`` only matters for a Cisco FTD source: False is the
+    live-API mode (a host/IP), True is the exported-JSON file mode.
+    """
+    if source == "Cisco FTD" and not ftd_file_mode:
+        return CONVERT_INPUT_LABELS[FTD_API_INPUT]
+    return CONVERT_INPUT_LABELS.get(source, f"{source} Config:")
+
+
+def _file_stamp(path: str) -> Optional[Tuple[int, int]]:
+    """Return (modified time, size) of a file, or None when it can't be read.
+
+    Compared before and after a conversion to tell a freshly written summary
+    from one left behind by an earlier run.
+    """
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _read_not_converted(summary_path: str) -> List[Dict[str, Any]]:
+    """Read the ``not_converted`` list from a converter's ``*_summary.json``.
+
+    Returns only well-formed entries (a section name and a positive count).
+    Returns an empty list - never raises - when the file is missing,
+    unreadable, not JSON, or has no usable ``not_converted`` key (for example
+    a summary written by an older version of the converter).
+    """
+    try:
+        with open(summary_path, "r", encoding="utf-8") as handle:
+            summary = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(summary, dict):
+        return []
+    raw = summary.get("not_converted")
+    if not isinstance(raw, list):
+        return []
+    items: List[Dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        section = entry.get("section")
+        count = entry.get("count")
+        if not isinstance(section, str) or not section.strip():
+            continue
+        if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+            continue
+        consequence = entry.get("consequence")
+        items.append({
+            "section": section.strip(),
+            "count": count,
+            "consequence": consequence.strip() if isinstance(consequence, str) else "",
+        })
+    return items
+
+
+def _build_not_converted_message(items: List[Dict[str, Any]]) -> str:
+    """Build the warning text for sections the converter left out.
+
+    ``items`` is the result of _read_not_converted(). Returns "" when there
+    is nothing to report, which means no dialog is shown.
+    """
+    if not items:
+        return ""
+    lines = [
+        "The conversion finished, but these FortiGate sections were "
+        "NOT CONVERTED:",
+        "",
+    ]
+    for item in items:
+        noun = "entry" if item["count"] == 1 else "entries"
+        lines.append(f"• {item['section']} - {item['count']} {noun}")
+        if item["consequence"]:
+            lines.append(f"    {item['consequence']}")
+    lines.append("")
+    lines.append(
+        "The import will not include them. Configure them by hand on the "
+        "target firewall."
+    )
+    return "\n".join(lines)
+
+
+DEFAULT_PRODUCT_NAME = "Firewall Migration Tool"
+
+
+def _build_window_title(
+    source: str = "",
+    target: str = "",
+    version: Optional[str] = None,
+    profile_title: Optional[str] = None,
+) -> str:
+    """Build the main window title.
+
+    Form: ``Firewall Migration Tool - <source> → <target> v<version>``.
+
+    ``profile_title`` is the build profile's ``app_title`` (for example
+    ``"FortiGate to Cisco FTD Tool v{version}"``); it defaults to the running
+    build's. A restricted profile that names its own product keeps that title
+    as written - its name already says which migration it does - so only the
+    version is filled in. Without a source and target (at startup) the pair
+    is left out.
+    """
+    if version is None:
+        version = APP_VERSION
+    if profile_title is None:
+        profile_title = APP_TITLE_OVERRIDE
+    profile_title = (profile_title or "").strip()
+    product = profile_title.replace("v{version}", "").replace("{version}", "").strip()
+    if product and product != DEFAULT_PRODUCT_NAME:
+        return profile_title.replace("{version}", version)
+    if source and target:
+        return f"{DEFAULT_PRODUCT_NAME} - {source} → {target} v{version}"
+    return f"{DEFAULT_PRODUCT_NAME} v{version}"
 
 
 # ---------------------------------------------------------------------------
 # Cleanup "What to Delete" options
 # ---------------------------------------------------------------------------
-# One entry per checkbox on the Cleanup tab:
-#   (key, FTD label, FTD flag, PA label, PA flag)
-# A None PA label/flag means panos_api_cleanup.py has no equivalent, so the
-# checkbox is hidden (and unchecked) while the target is Palo Alto PAN-OS.
-# PA's single --delete-interfaces flag both resets ethernet interfaces and
-# deletes aggregate-ethernet configs, so it maps to the interface-reset row.
-CLEANUP_DELETE_OPTIONS = [
-    ("rules", "Access Rules", "--delete-rules",
-     "Security Rules", "--delete-security-rules"),
-    ("routes", "Static Routes", "--delete-routes",
-     "Static Routes", "--delete-static-routes"),
-    ("subinterfaces", "Subinterfaces", "--delete-subinterfaces",
-     None, None),
-    ("etherchannels", "EtherChannels", "--delete-etherchannels",
-     None, None),
-    ("security-zones", "Security Zones", "--delete-security-zones",
-     "Zones", "--delete-zones"),
-    ("bridge-groups", "Bridge Groups", "--delete-bridge-groups",
-     None, None),
-    ("service-groups", "Service Groups", "--delete-service-groups",
-     "Service Groups", "--delete-service-groups"),
-    ("service-objects", "Service Objects", "--delete-service-objects",
-     "Service Objects", "--delete-service-objects"),
-    ("address-groups", "Address Groups", "--delete-address-groups",
-     "Address Groups", "--delete-address-groups"),
-    ("address-objects", "Address Objects", "--delete-address-objects",
-     "Address Objects", "--delete-address-objects"),
-    ("snmp", "SNMP Hosts & Users", "--delete-snmp",
-     None, None),
-    ("reset-physical-interfaces", "Physical Interfaces (reset)",
-     "--reset-physical-interfaces",
-     "Interfaces (reset ethernet, delete aggregates)", "--delete-interfaces"),
-]
+# target platform -> one (key, checkbox label, cleanup CLI flag) per checkbox.
+# Each list holds only what that target's cleanup can delete on its own:
+#   - Cisco FTD: the per-type flags of ftd_api_cleanup.py.
+#   - Palo Alto PAN-OS: the per-type flags of panos_api_cleanup.py. Its single
+#     --delete-interfaces flag deletes VLAN interfaces, VLANs and aggregate
+#     interfaces and resets the ethernet interfaces.
+# A cleanup deletes live firewall configuration, so a target without an entry
+# (e.g. FortiGate) gets no checkboxes and no cleanup command line at all.
+CLEANUP_DELETE_OPTIONS: Dict[str, List[Tuple[str, str, str]]] = {
+    "Cisco FTD": [
+        ("rules", "Access Rules", "--delete-rules"),
+        ("nat-rules", "NAT Rules", "--delete-nat-rules"),
+        ("routes", "Static Routes", "--delete-routes"),
+        ("subinterfaces", "Subinterfaces", "--delete-subinterfaces"),
+        ("etherchannels", "EtherChannels", "--delete-etherchannels"),
+        ("security-zones", "Security Zones", "--delete-security-zones"),
+        ("bridge-groups", "Bridge Groups", "--delete-bridge-groups"),
+        ("service-groups", "Service Groups", "--delete-service-groups"),
+        ("service-objects", "Service Objects", "--delete-service-objects"),
+        ("address-groups", "Address Groups", "--delete-address-groups"),
+        ("address-objects", "Address Objects", "--delete-address-objects"),
+        ("snmp", "SNMP Hosts & Users", "--delete-snmp"),
+        ("reset-physical-interfaces", "Physical Interfaces (reset)",
+         "--reset-physical-interfaces"),
+    ],
+    "Palo Alto PAN-OS": [
+        ("security-rules", "Security Rules", "--delete-security-rules"),
+        ("static-routes", "Static Routes", "--delete-static-routes"),
+        ("zones", "Zones", "--delete-zones"),
+        ("service-groups", "Service Groups", "--delete-service-groups"),
+        ("service-objects", "Service Objects", "--delete-service-objects"),
+        ("address-groups", "Address Groups", "--delete-address-groups"),
+        ("address-objects", "Address Objects", "--delete-address-objects"),
+        ("interfaces", "Interfaces (delete VLAN & aggregate, reset ethernet)",
+         "--delete-interfaces"),
+    ],
+}
 
-# key -> CLI flag, per platform (PA values may be None = unsupported).
-CLEANUP_FTD_FLAGS = {key: ftd_flag for key, _fl, ftd_flag, _pl, _pf in CLEANUP_DELETE_OPTIONS}
-CLEANUP_PA_FLAGS = {key: pa_flag for key, _fl, _ff, _pl, pa_flag in CLEANUP_DELETE_OPTIONS}
+# Short device name used in the Cleanup tab's messages.
+CLEANUP_DEVICE_NAMES = {"Cisco FTD": "FTD", "Palo Alto PAN-OS": "PAN-OS"}
+
+
+def cleanup_delete_options(target: str) -> List[Tuple[str, str, str]]:
+    """What-to-Delete checkboxes for *target*: (key, label, flag) tuples.
+
+    Empty when the target has no API cleanup.
+    """
+    return list(CLEANUP_DELETE_OPTIONS.get(target, []))
+
+
+def _own_cleanup_ticks(target: str, ticks: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    """*target*'s own options that are ticked, in checkbox order.
+
+    *ticks* maps a target platform to its {key: ticked} state. Only the given
+    target's entries are read, so ticks kept for another target (or keys this
+    target's cleanup doesn't know) are never acted on.
+    """
+    own = ticks.get(target) or {}
+    return [opt for opt in cleanup_delete_options(target) if own.get(opt[0])]
+
+
+def cleanup_delete_flags(target: str, ticks: Dict[str, Any]) -> List[str]:
+    """Cleanup CLI flags for the ticked What-to-Delete boxes of *target*."""
+    return [flag for _key, _label, flag in _own_cleanup_ticks(target, ticks)]
+
+
+def cleanup_delete_labels(
+    target: str, ticks: Dict[str, Any], delete_all: bool = False,
+) -> List[str]:
+    """Names of the types a cleanup of *target* will delete.
+
+    With *delete_all* that is every type the target's cleanup handles;
+    otherwise exactly the types whose flags cleanup_delete_flags() sends.
+    """
+    if delete_all:
+        return [label for _key, label, _flag in cleanup_delete_options(target)]
+    return [label for _key, label, _flag in _own_cleanup_ticks(target, ticks)]
+
+
+def build_cleanup_argv(
+    target: str,
+    *,
+    host: str,
+    username: str,
+    password: str,
+    model: str = "",
+    workers: str = "",
+    dry_run: bool = False,
+    deploy: bool = False,
+    delete_all: bool = False,
+    ticks: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Command line for *target*'s API cleanup (Cisco FTD or Palo Alto PAN-OS).
+
+    Credential/host values use the --flag=value form so values starting with
+    '-' aren't mistaken for flags by argparse. Each cleanup gets only the
+    options it defines; delete flags come from *target*'s own ticks. Raises
+    ValueError for a target without API cleanup or when nothing is selected,
+    so a destructive run can never be built from another target's settings.
+    """
+    if target not in CLEANUP_DELETE_OPTIONS:
+        raise ValueError(f"API cleanup is not supported for {target}")
+    delete_flags = ["--delete-all"] if delete_all else cleanup_delete_flags(target, ticks or {})
+    if not delete_flags:
+        raise ValueError("nothing selected to delete")
+    argv = [
+        f"--host={host}",
+        f"--username={username or 'admin'}",
+        f"--password={password}",
+    ]
+    if target == "Palo Alto PAN-OS":
+        if dry_run:
+            argv.append("--dry-run")
+        if deploy:
+            argv.append("--commit")
+    else:
+        argv += [
+            "--appliance-model", model,
+            "--workers", workers,
+            "--yes",  # skip CLI interactive prompt (GUI has its own dialog)
+        ]
+        if dry_run:
+            argv.append("--dry-run")
+        if deploy:
+            argv.append("--deploy")
+    argv.extend(delete_flags)
+    return argv
+
+
+def cleanup_confirm_message(
+    target: str, ticks: Dict[str, Any], delete_all: bool = False,
+) -> str:
+    """Confirmation text naming exactly the types the cleanup will delete."""
+    device = CLEANUP_DEVICE_NAMES.get(target, target)
+    labels = cleanup_delete_labels(target, ticks, delete_all)
+    head = (
+        f"This will DELETE ALL custom objects from the {device} device:"
+        if delete_all else
+        f"This will DELETE the following from the {device} device:"
+    )
+    listing = "\n".join(f"  \u2022 {label}" for label in labels)
+    return (
+        f"{head}\n\n{listing}\n\n"
+        "Are you sure you want to proceed?\n\n"
+        "(Use 'Dry run' to preview first)"
+    )
+
+# ---------------------------------------------------------------------------
+# Import "Selective Import" options
+# ---------------------------------------------------------------------------
+# target platform -> one (key, checkbox label, importer CLI flag) per checkbox.
+# Each list holds only what that target's importer can import on its own:
+#   - Cisco FTD: the --only-* flags of ftd_api_importer.py.
+#   - Palo Alto PAN-OS: panos_api_importer.py always imports everything (it
+#     defines no per-type flags), so its list is empty.
+# A target with an empty list (or no entry, e.g. FortiGate) supports no
+# selective import and the Import tab hides the whole frame for it.
+SELECTIVE_IMPORT_OPTIONS: Dict[str, List[Tuple[str, str, str]]] = {
+    "Cisco FTD": [
+        ("physical-interfaces", "Physical Interfaces", "--only-physical-interfaces"),
+        ("etherchannels", "EtherChannels", "--only-etherchannels"),
+        ("subinterfaces", "Subinterfaces", "--only-subinterfaces"),
+        ("bridge-groups", "Bridge Groups", "--only-bridge-groups"),
+        ("security-zones", "Security Zones", "--only-security-zones"),
+        ("address-objects", "Address Objects", "--only-address-objects"),
+        ("address-groups", "Address Groups", "--only-address-groups"),
+        ("service-objects", "Service Objects", "--only-service-objects"),
+        ("service-groups", "Service Groups", "--only-service-groups"),
+        ("routes", "Static Routes", "--only-routes"),
+        ("nat-rules", "NAT Rules", "--only-nat-rules"),
+        ("rules", "Access Rules", "--only-rules"),
+    ],
+    "Palo Alto PAN-OS": [],
+}
+
+
+def selective_import_options(target: str) -> List[Tuple[str, str, str]]:
+    """Selective Import checkboxes for *target*: (key, label, flag) tuples.
+
+    Empty when the target's importer supports no selective import.
+    """
+    return list(SELECTIVE_IMPORT_OPTIONS.get(target, []))
+
+
+def selective_import_flags(target: str, ticks: Dict[str, Any]) -> List[str]:
+    """Importer flags for the ticked Selective Import boxes of *target*.
+
+    *ticks* maps a target platform to its {key: ticked} state. Only the given
+    target's own entries are read, in checkbox order, so ticks kept for another
+    target (or keys this target's importer doesn't know) never leak into argv.
+    """
+    own = ticks.get(target) or {}
+    return [flag for key, _label, flag in selective_import_options(target) if own.get(key)]
+
+
+def build_import_argv(
+    target: str,
+    *,
+    host: str,
+    username: str,
+    password: str,
+    base: str,
+    workers: str = "",
+    deploy: bool = False,
+    debug: bool = False,
+    update_existing: bool = True,
+    ticks: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Command line for *target*'s API importer (Cisco FTD or Palo Alto PAN-OS).
+
+    Credential/host values use the --flag=value form so values starting with
+    '-' aren't mistaken for flags by argparse. Each importer gets only the
+    options it defines; selective-import flags come from *target*'s own ticks.
+    """
+    argv = [
+        f"--host={host}",
+        f"--username={username or 'admin'}",
+        f"--password={password}",
+    ]
+    if target == "Palo Alto PAN-OS":
+        argv += ["--input", base]
+        if deploy:
+            argv.append("--commit")
+        if debug:
+            argv.append("--debug")
+    else:
+        argv += ["--base", base, "--workers", workers]
+        if deploy:
+            argv.append("--deploy")
+        if debug:
+            argv.append("--debug")
+        if not update_existing:
+            argv.append("--skip-existing")
+    argv.extend(selective_import_flags(target, ticks or {}))
+    return argv
 
 # ---------------------------------------------------------------------------
 # argv redaction
@@ -695,7 +1380,7 @@ class App(tk.Tk):
 
     def __init__(self) -> None:
         super().__init__()
-        self._set_window_title(f"Firewall Migration Tool v{APP_VERSION}")
+        self._set_window_title()
         # Wide enough that the Convert tab's side-by-side layout (settings
         # left, console right) leaves usable console room at launch.
         self.geometry("1280x720")
@@ -713,6 +1398,7 @@ class App(tk.Tk):
 
         self._running = False
         self._worker_thread: Optional[threading.Thread] = None
+        self._on_done: Optional[Any] = None  # run once when an operation ends
         self._output_queue: queue.Queue = queue.Queue()
 
         # Widgets whose 'state' is managed explicitly (Run/Cancel buttons via
@@ -764,8 +1450,8 @@ class App(tk.Tk):
         self._build_ui()
         self._update_matrix_rain()
 
-    def _set_window_title(self, default: str) -> None:
-        self.title(_profile_title(default))
+    def _set_window_title(self, source: str = "", target: str = "") -> None:
+        self.title(_build_window_title(source, target))
 
     def _on_close(self) -> None:
         """WM_DELETE_WINDOW handler - warn before closing mid-operation."""
@@ -1165,18 +1851,19 @@ class App(tk.Tk):
             # _on_platform_change().
             self.conv_ftd_file_var.set(False)
             self.conv_ftd_file_check.grid_remove()
+            self.conv_ftd_file_hint.grid_remove()
 
         if source == "Cisco ASA":
             # When source is ASA, target must be Palo Alto PAN-OS
             self._configure_target_selector(targets)
             self._on_platform_change()
-            self.conv_input_label.configure(text="Input Config:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
         elif source == "Palo Alto":
             # When source is Palo Alto, target must be FortiGate
             self._configure_target_selector(targets)
             self._on_platform_change()
-            self.conv_input_label.configure(text="Input XML:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
         elif source == "Cisco FTD":
             # FTD → FortiGate: default to live API mode
@@ -1184,7 +1871,8 @@ class App(tk.Tk):
             self._on_platform_change()
             self.conv_ftd_file_var.set(False)
             self.conv_ftd_file_check.grid()  # show the mode toggle
-            self.conv_input_label.configure(text="FTD Host / IP:")
+            self.conv_ftd_file_hint.grid()   # ...and where its JSON comes from
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.DISABLED)
             self.conv_ha_label.configure(text="FTD Username:", foreground=self._colors["fg"])
@@ -1196,8 +1884,14 @@ class App(tk.Tk):
             # FortiGate - restore FTD and PA targets (not FortiGate-as-target)
             self._configure_target_selector(targets)
             self._on_platform_change()
-            self.conv_input_label.configure(text="Input YAML:")
+            self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
+
+        if self._current_source != source:
+            # A missing converter made _on_platform_change fall back to
+            # another source: redraw the source side for that one instead.
+            self._on_source_change()
+            return
 
         # The FortiGate YAML export how-to only applies to a FortiGate source.
         self._set_fortinet_help_visible(source == "FortiGate")
@@ -1206,7 +1900,8 @@ class App(tk.Tk):
         """Toggle between live FDM API and JSON file input for Cisco FTD source."""
         if self.conv_ftd_file_var.get():
             # File mode - enable browse, update labels, hide username field
-            self.conv_input_label.configure(text="FTD Config JSON:")
+            self.conv_input_label.configure(
+                text=_convert_input_label("Cisco FTD", ftd_file_mode=True))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.NORMAL)
             self.conv_ha_entry.configure(state=tk.DISABLED)
@@ -1214,7 +1909,7 @@ class App(tk.Tk):
             self.conv_ha_hint.configure(text="(username/password not needed for file mode)")
         else:
             # API mode - restore host/username fields, disable browse
-            self.conv_input_label.configure(text="FTD Host / IP:")
+            self.conv_input_label.configure(text=_convert_input_label("Cisco FTD"))
             self.conv_input_var.set("")
             self.conv_browse_btn.configure(state=tk.DISABLED)
             self.conv_ha_entry.configure(state=tk.NORMAL)
@@ -1228,21 +1923,32 @@ class App(tk.Tk):
         platform = self.platform_var.get()
         self._current_platform = platform
 
-        if platform == "Palo Alto PAN-OS":
-            if not _PA_AVAILABLE:
-                detail = f"\n\nError: {_PA_IMPORT_ERROR}" if _PA_IMPORT_ERROR else ""
-                search_path = _PA_DIR or "(not found)"
-                messagebox.showwarning(
-                    "PA Modules Missing",
-                    "Palo Alto converter modules not found.\n\n"
-                    f"Searched: {search_path}\n"
-                    "Make sure the FortiGateToPaloAltoTool directory exists "
-                    f"with all required .py files.{detail}",
-                )
-                self.platform_var.set("Cisco FTD")
-                self._current_platform = "Cisco FTD"
-                return
+        if platform == "Palo Alto PAN-OS" and not _PA_AVAILABLE:
+            detail = f"\n\nError: {_PA_IMPORT_ERROR}" if _PA_IMPORT_ERROR else ""
+            search_path = _PA_DIR or "(not found)"
+            messagebox.showwarning(
+                "PA Modules Missing",
+                "Palo Alto converter modules not found.\n\n"
+                f"Searched: {search_path}\n"
+                "Make sure the FortiGateToPaloAltoTool directory exists "
+                f"with all required .py files.{detail}",
+            )
+            # Fall back to Cisco FTD, then carry on into the FTD branch below
+            # so the window title and every tab are redrawn for the pair that
+            # is now selected instead of keeping the previous one's.
+            platform = "Cisco FTD"
+            if platform not in self._targets_for_source(self._current_source):
+                # e.g. Cisco ASA only converts to PAN-OS: go back to the
+                # FortiGate source, which does offer Cisco FTD.
+                # _on_source_change notices and redraws the source side.
+                self.source_var.set("FortiGate")
+                self._current_source = "FortiGate"
+            self.platform_var.set(platform)
+            self._current_platform = platform
+            self._configure_target_selector(
+                self._targets_for_source(self._current_source))
 
+        if platform == "Palo Alto PAN-OS":
             # Update Convert tab - re-enable model combo if a FortiGate
             # target had disabled it.
             self.conv_model_combo.configure(state="readonly")
@@ -1259,6 +1965,7 @@ class App(tk.Tk):
             self.imp_host_label.configure(text="PAN-OS Host / IP:")
             if self.imp_base_var.get().strip() in DEFAULT_OUTPUT_BASES:
                 self.imp_base_var.set("pa_config")
+            follow_default_base(getattr(self, "viewer_base_var", None), "pa_config")
             self.imp_workers_label.configure(foreground=self._colors["fg_dim"])
             self.imp_workers_spin.configure(state=tk.DISABLED)
             self.imp_deploy_cb.configure(text="Commit after import")
@@ -1269,19 +1976,9 @@ class App(tk.Tk):
                 self.cln_model_combo.configure(values=PA_MODEL_LIST)
                 self.cln_model_var.set("pa-440")
                 self.cln_deploy_cb.configure(text="Commit after cleanup")
-                self._update_cleanup_delete_options(is_pa=True)
+                self._update_cleanup_delete_options(self._current_platform)
 
             self._retitle_import_cleanup_tabs("PAN-OS")
-
-            source = self._current_source
-            if source == "Cisco ASA":
-                self._set_window_title(
-                    f"Cisco ASA to Palo Alto PAN-OS Migration Tool v{APP_VERSION}",
-                )
-            else:
-                self._set_window_title(
-                    f"FortiGate to Palo Alto PAN-OS Migration Tool v{APP_VERSION}",
-                )
 
         elif platform == "FortiGate":
             source = self._current_source
@@ -1335,6 +2032,7 @@ class App(tk.Tk):
             self.imp_host_label.configure(text="FortiGate Host / IP:")
             if self.imp_base_var.get().strip() in DEFAULT_OUTPUT_BASES:
                 self.imp_base_var.set("fg_config")
+            follow_default_base(getattr(self, "viewer_base_var", None), "fg_config")
             self.imp_workers_label.configure(foreground=self._colors["fg_dim"])
             self.imp_workers_spin.configure(state=tk.DISABLED)
             self.imp_deploy_cb.configure(text="(not applicable)")
@@ -1346,16 +2044,6 @@ class App(tk.Tk):
                 self.cln_deploy_cb.configure(text="(not applicable)")
 
             self._retitle_import_cleanup_tabs("FortiGate")
-
-            source = self._current_source
-            if source == "Cisco FTD":
-                self._set_window_title(
-                    f"Cisco FTD to FortiGate Migration Tool v{APP_VERSION}",
-                )
-            else:
-                self._set_window_title(
-                    f"Palo Alto to FortiGate Migration Tool v{APP_VERSION}",
-                )
 
         else:
             # Restore FTD defaults - also re-enable model combo if it was disabled
@@ -1371,6 +2059,7 @@ class App(tk.Tk):
             self.imp_host_label.configure(text="FTD Host / IP:")
             if self.imp_base_var.get().strip() in DEFAULT_OUTPUT_BASES:
                 self.imp_base_var.set("ftd_config")
+            follow_default_base(getattr(self, "viewer_base_var", None), "ftd_config")
             self.imp_workers_label.configure(foreground=self._colors["fg"])
             self.imp_workers_spin.configure(state=tk.NORMAL)
             self.imp_deploy_cb.configure(text="Deploy after import")
@@ -1380,12 +2069,19 @@ class App(tk.Tk):
                 self.cln_model_combo.configure(values=FTD_MODEL_LIST)
                 self.cln_model_var.set("ftd-3120")
                 self.cln_deploy_cb.configure(text="Deploy after cleanup")
-                self._update_cleanup_delete_options(is_pa=False)
+                self._update_cleanup_delete_options(self._current_platform)
 
             self._retitle_import_cleanup_tabs("FTD")
 
-            self._set_window_title(f"FortiGate to Cisco FTD Converter v{APP_VERSION}")
+        self._set_window_title(self._current_source, self._current_platform)
 
+        # 'Delete ALL custom objects' is one box for every target: untick it
+        # when the target changes, so it never carries over to another device.
+        self._reset_delete_all_for_target(self._current_platform)
+
+        # Rebuild the Import tab's Selective Import checkboxes for the new
+        # target (hidden when its importer has no selective import).
+        self._update_selective_import_options(self._current_platform)
         # Show/hide the interface-aggregation builder for the new direction.
         self._update_aggregation_visibility()
         # Show/hide the FTD network-module selector for the new target.
@@ -1507,7 +2203,8 @@ class App(tk.Tk):
         opts.pack(fill=tk.X, padx=8, pady=(8, 4))
 
         # Row 0: Input file
-        self.conv_input_label = ttk.Label(opts, text="Input YAML:")
+        self.conv_input_label = ttk.Label(
+            opts, text=_convert_input_label(DEFAULT_SOURCE_PLATFORM))
         self.conv_input_label.grid(row=0, column=0, sticky=tk.W, pady=3)
         self.conv_input_var = tk.StringVar()
         ttk.Entry(opts, textvariable=self.conv_input_var, width=60).grid(
@@ -1596,11 +2293,18 @@ class App(tk.Tk):
         self.conv_ftd_file_check.grid(row=14, column=1, sticky=tk.W, padx=4, pady=3)
         self.conv_ftd_file_check.grid_remove()  # hidden until FTD source is selected
 
-        # Row 15: Pretty-print
+        # Row 15: where that JSON comes from (shown and hidden with the toggle)
+        self.conv_ftd_file_hint = ttk.Label(
+            opts, text=FTD_FILE_HINT, foreground=_FG_DIM,
+        )
+        self.conv_ftd_file_hint.grid(row=15, column=1, sticky=tk.W, padx=4)
+        self.conv_ftd_file_hint.grid_remove()
+
+        # Row 16: Pretty-print
         self.conv_pretty_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             opts, text="Pretty-print JSON output", variable=self.conv_pretty_var,
-        ).grid(row=15, column=1, sticky=tk.W, padx=4, pady=3)
+        ).grid(row=16, column=1, sticky=tk.W, padx=4, pady=3)
 
         opts.columnconfigure(1, weight=1)
 
@@ -2502,32 +3206,19 @@ class App(tk.Tk):
             tab, text="Selective Import (leave unchecked to import all)", padding=8,
         )
         sel.pack(fill=tk.X, padx=8, pady=4)
+        self._imp_sel_frame = sel
 
-        self.imp_only_vars = {}
-        only_types = [
-            ("Physical Interfaces", "physical-interfaces"),
-            ("EtherChannels", "etherchannels"),
-            ("Subinterfaces", "subinterfaces"),
-            ("Bridge Groups", "bridge-groups"),
-            ("Security Zones", "security-zones"),
-            ("Address Objects", "address-objects"),
-            ("Address Groups", "address-groups"),
-            ("Service Objects", "service-objects"),
-            ("Service Groups", "service-groups"),
-            ("Static Routes", "routes"),
-            ("Access Rules", "rules"),
-        ]
-        for i, (label, key) in enumerate(only_types):
-            var = tk.BooleanVar()
-            self.imp_only_vars[key] = var
-            row, col = divmod(i, 3)
-            ttk.Checkbutton(sel, text=label, variable=var).grid(
-                row=row, column=col, sticky=tk.W, padx=6, pady=2,
-            )
+        # target platform -> {key: BooleanVar}. Kept for the life of the window
+        # so each target's ticks survive switching targets back and forth.
+        self._imp_only_vars_by_target: Dict[str, Dict[str, tk.BooleanVar]] = {}
+        # The current target's vars (what the checkboxes on screen are bound to).
+        self.imp_only_vars: Dict[str, tk.BooleanVar] = {}
 
         # Buttons
         btn_frame = ttk.Frame(tab)
         btn_frame.pack(fill=tk.X, padx=8, pady=4)
+        self._imp_btn_frame = btn_frame
+        self._update_selective_import_options(self._current_platform)
         self.imp_run_btn = ttk.Button(
             btn_frame, text="Start Import", command=self._run_import,
         )
@@ -2550,6 +3241,44 @@ class App(tk.Tk):
         )
 
         self.imp_output = self._make_output_area(tab)
+
+    def _update_selective_import_options(self, target: str) -> None:
+        """Rebuild the Selective Import checkboxes for *target*.
+
+        Shows only the object types that target's importer can import on its
+        own, and hides the whole frame when it supports no selective import
+        (PAN-OS, FortiGate). Each target keeps its own ticks.
+        """
+        sel = getattr(self, "_imp_sel_frame", None)
+        if sel is None:
+            return  # Import tab not built yet
+        for child in sel.winfo_children():
+            child.destroy()
+
+        options = selective_import_options(target)
+        target_vars = self._imp_only_vars_by_target.setdefault(target, {})
+        for i, (key, label, _flag) in enumerate(options):
+            var = target_vars.get(key)
+            if var is None:
+                var = target_vars[key] = tk.BooleanVar()
+            row, col = divmod(i, 3)
+            ttk.Checkbutton(sel, text=label, variable=var).grid(
+                row=row, column=col, sticky=tk.W, padx=6, pady=2,
+            )
+        self.imp_only_vars = target_vars
+
+        if options:
+            if not sel.winfo_manager():
+                sel.pack(fill=tk.X, padx=8, pady=4, before=self._imp_btn_frame)
+        else:
+            sel.pack_forget()
+
+    def _selective_import_ticks(self) -> Dict[str, Dict[str, bool]]:
+        """Snapshot of every target's Selective Import ticks."""
+        return {
+            target: {key: bool(var.get()) for key, var in target_vars.items()}
+            for target, target_vars in self._imp_only_vars_by_target.items()
+        }
 
     # ==================== CLEANUP TAB ====================
     def _build_cleanup_tab(self, notebook: ttk.Notebook) -> None:
@@ -2604,22 +3333,17 @@ class App(tk.Tk):
         ttk.Checkbutton(
             del_frame, text="Delete ALL custom objects", variable=self.cln_all_var,
         ).grid(row=0, column=0, columnspan=3, sticky=tk.W, padx=6, pady=4)
+        self._cln_all_target = self._current_platform
 
-        # Checkboxes come from the shared CLEANUP_DELETE_OPTIONS catalog so the
-        # labels/flags stay in lock-step with what each cleanup CLI actually
-        # accepts. _update_cleanup_delete_options() retitles/hides them when
-        # the target platform changes.
+        # The per-type checkboxes come from the CLEANUP_DELETE_OPTIONS catalog
+        # of the active target, so the labels/flags stay in lock-step with
+        # what its cleanup CLI accepts. _update_cleanup_delete_options()
+        # rebuilds them when the target platform changes.
+        self._cln_del_frame = ttk.Frame(del_frame)
+        self._cln_del_frame.grid(row=1, column=0, columnspan=3, sticky=tk.W)
+        self._cln_del_vars_by_target = {}
         self.cln_del_vars = {}
-        self.cln_del_checks = {}
-        for i, (key, ftd_label, _ftd_flag, _pa_label, _pa_flag) in enumerate(
-            CLEANUP_DELETE_OPTIONS,
-        ):
-            var = tk.BooleanVar()
-            self.cln_del_vars[key] = var
-            row, col = divmod(i, 3)
-            check = ttk.Checkbutton(del_frame, text=ftd_label, variable=var)
-            check.grid(row=row + 1, column=col, sticky=tk.W, padx=6, pady=2)
-            self.cln_del_checks[key] = check
+        self._update_cleanup_delete_options(self._current_platform)
 
         # Flags
         flag_frame = ttk.Frame(tab)
@@ -2673,26 +3397,54 @@ class App(tk.Tk):
 
         self.cln_output = self._make_output_area(tab)
 
-    def _update_cleanup_delete_options(self, is_pa: bool) -> None:
-        """Retitle / show the What-to-Delete checkboxes for the active target.
+    def _update_cleanup_delete_options(self, target: str) -> None:
+        """Rebuild the What-to-Delete checkboxes for *target*.
 
-        Object types with no PAN-OS cleanup flag are hidden (and unchecked)
-        while the target is Palo Alto, so the GUI can never emit a
-        --delete-* flag panos_api_cleanup.py doesn't define."""
-        if not self._cleanup_enabled:
+        Shows only the types that target's cleanup can delete. Each target
+        keeps its own ticks, and only the shown target's ticks are ever sent.
+        A target without API cleanup (FortiGate) keeps the previous list: its
+        tab is locked, and _run_cleanup() refuses to run for it.
+        """
+        frame = getattr(self, "_cln_del_frame", None)
+        if frame is None:
+            return  # Cleanup tab not built (restricted build) or not built yet
+        options = cleanup_delete_options(target)
+        if not options and self.cln_del_vars:
             return
-        visible = 0
-        for key, ftd_label, _ftd_flag, pa_label, _pa_flag in CLEANUP_DELETE_OPTIONS:
-            check = self.cln_del_checks[key]
-            label = pa_label if is_pa else ftd_label
-            if label is None:
-                self.cln_del_vars[key].set(False)
-                check.grid_remove()
-                continue
-            check.configure(text=label)
-            row, col = divmod(visible, 3)
-            check.grid(row=row + 1, column=col, sticky=tk.W, padx=6, pady=2)
-            visible += 1
+        for child in frame.winfo_children():
+            child.destroy()
+
+        target_vars = self._cln_del_vars_by_target.setdefault(target, {})
+        for i, (key, label, _flag) in enumerate(options):
+            var = target_vars.get(key)
+            if var is None:
+                var = target_vars[key] = tk.BooleanVar()
+            row, col = divmod(i, 3)
+            ttk.Checkbutton(frame, text=label, variable=var).grid(
+                row=row, column=col, sticky=tk.W, padx=6, pady=2,
+            )
+        self.cln_del_vars = target_vars
+
+    def _reset_delete_all_for_target(self, target: str) -> None:
+        """Untick 'Delete ALL custom objects' when the target has changed.
+
+        Unlike the per-type boxes, that box is shared by every target, so a
+        tick made for one device must not survive a switch to another. A
+        redraw for the same target (e.g. a source change) leaves it alone.
+        """
+        var = getattr(self, "cln_all_var", None)
+        if var is None:
+            return  # Cleanup tab not built (restricted build) or not built yet
+        if getattr(self, "_cln_all_target", target) != target:
+            var.set(False)
+        self._cln_all_target = target
+
+    def _cleanup_delete_ticks(self) -> Dict[str, Dict[str, bool]]:
+        """Snapshot of every target's What-to-Delete ticks."""
+        return {
+            target: {key: bool(var.get()) for key, var in target_vars.items()}
+            for target, target_vars in self._cln_del_vars_by_target.items()
+        }
 
     # ==================== SNMP TAB ====================
     def _build_snmp_tab(self, notebook: ttk.Notebook) -> None:
@@ -3067,14 +3819,18 @@ class App(tk.Tk):
             row=0, column=2, padx=4,
         )
 
-        ttk.Label(top, text="JSON Base Name:").grid(row=1, column=0, sticky=tk.W, pady=3)
-        self.viewer_base_var = tk.StringVar(value="ftd_config")
+        # Not "JSON": the base name also matches the FortiGate .conf output.
+        ttk.Label(top, text="Base Name:").grid(row=1, column=0, sticky=tk.W, pady=3)
+        self.viewer_base_var = tk.StringVar(value=VIEWER_DEFAULT_BASE)
         ttk.Entry(top, textvariable=self.viewer_base_var, width=30).grid(
             row=1, column=1, sticky=tk.W, padx=4,
         )
 
         ttk.Button(top, text="Load Files", command=self._load_viewer_files).grid(
             row=1, column=2, padx=4,
+        )
+        ttk.Button(top, text="Open File...", command=self._open_viewer_file).grid(
+            row=1, column=3, padx=4,
         )
 
         top.columnconfigure(1, weight=1)
@@ -3147,49 +3903,71 @@ class App(tk.Tk):
             self.viewer_dir_var.set(d)
 
     def _load_viewer_files(self) -> None:
-        """Scan the config directory for JSON files matching the base name."""
+        """List the converted-output files matching the base name."""
         config_dir = self.viewer_dir_var.get().strip()
-        base = self.viewer_base_var.get().strip() or "ftd_config"
+        base = self.viewer_base_var.get().strip() or VIEWER_DEFAULT_BASE
 
         if not config_dir or not os.path.isdir(config_dir):
             messagebox.showerror("Invalid Directory", "Please select a valid config directory.")
             return
 
-        pattern = os.path.join(config_dir, f"{base}_*.json")
-        files = sorted(glob.glob(pattern))
+        files = find_viewer_files(config_dir, base)
 
         self.viewer_listbox.delete(0, tk.END)
         self._viewer_files = files
+        # The list is new and nothing in it is selected, so the file shown
+        # before no longer belongs to it: empty the right pane too.
+        self._clear_viewer_text()
 
         if not files:
-            messagebox.showinfo("No Files", f"No files matching '{base}_*.json' found in:\n{config_dir}")
+            messagebox.showinfo(
+                "No Files",
+                f"No files named '{base}_*.json' or '{base}.conf' found in:\n{config_dir}\n\n"
+                "Use Open File... to view any other file.",
+            )
             return
 
         for f in files:
             self.viewer_listbox.insert(tk.END, os.path.basename(f))
 
+    def _open_viewer_file(self) -> None:
+        """Ask for one file of any kind and show it."""
+        path = filedialog.askopenfilename(
+            title="Open a File in the Config Viewer",
+            initialdir=self.viewer_dir_var.get().strip() or None,
+            filetypes=[
+                ("Config files", "*.json *.conf *.yaml *.yml *.xml *.txt *.cfg"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        self.viewer_listbox.delete(0, tk.END)
+        self._viewer_files = [path]
+        self.viewer_listbox.insert(tk.END, os.path.basename(path))
+        self.viewer_listbox.selection_set(0)
+        self._show_viewer_file(path)
+
     def _on_viewer_select(self, event: Optional[Any]) -> None:
-        """Display the selected JSON file in the viewer."""
+        """Display the selected file in the viewer."""
         sel = self.viewer_listbox.curselection()
         if not sel:
             return
         idx = sel[0]
         if idx >= len(self._viewer_files):
             return
+        self._show_viewer_file(self._viewer_files[idx])
 
-        filepath = self._viewer_files[idx]
-        try:
-            with open(filepath, "r", encoding="utf-8") as fh:
-                raw = fh.read()
-            # Pretty-print if valid JSON
-            try:
-                data = json.loads(raw)
-                display = json.dumps(data, indent=2)
-            except (json.JSONDecodeError, ValueError):
-                display = raw
-        except OSError as exc:
-            display = f"Error reading file: {exc}"
+    def _show_viewer_file(self, filepath: str) -> None:
+        """Put one file's contents in the right pane."""
+        self._set_viewer_text(read_viewer_file(filepath))
 
+    def _clear_viewer_text(self) -> None:
+        """Empty the right pane and forget the search in it."""
+        self._set_viewer_text("")
+
+    def _set_viewer_text(self, display: str) -> None:
+        """Replace the right pane's text and reset the search."""
         self.viewer_text.configure(state=tk.NORMAL)
         self.viewer_text.delete("1.0", tk.END)
         self.viewer_text.insert("1.0", display)
@@ -3349,83 +4127,109 @@ class App(tk.Tk):
 
         # ----- Overview -----
         put("Overview\n", "h1")
+        directions = help_directions()
+        help_sources = {s for s, _t in directions}
+        help_targets = {t for _s, t in directions}
+        fg_target = "FortiGate" in help_targets
+        # Wording for the general lines follows the pairs this build ships,
+        # so a restricted build never reads about a target it does not have.
+        ftd_target = "Cisco FTD" in help_targets
+        pa_target = "Palo Alto PAN-OS" in help_targets
+        _api = [n for n, on in (("FTD", ftd_target), ("PAN-OS", pa_target)) if on]
+        api_target = bool(_api)
+        api_slash = " / ".join(_api)          # "FTD / PAN-OS"
+        api_or = " or ".join(_api)            # "FTD or PAN-OS"
+        api_long = " or ".join(
+            n for n, on in (("Cisco FTD", ftd_target),
+                            ("Palo Alto PAN-OS", pa_target)) if on
+        )
+
+        if api_target and fg_target:
+            deliver = (f"then either Import via API ({api_slash}) or apply "
+                       "the generated CLI file (FortiGate)")
+        elif api_target:
+            deliver = f"then Import via API ({api_slash})"
+        else:
+            deliver = "then apply the generated CLI file on the FortiGate"
         put("This tool converts firewall configurations between vendors. Pick a "
             "source platform and a supported target platform, run a Convert pass "
-            "to produce vendor-ready output, then either Import via API "
-            "(FTD / PAN-OS) or restore the generated CLI file (FortiGate). Each "
+            f"to produce vendor-ready output, {deliver}. Each "
             "phase has its own tab.\n\n")
 
         put("Supported Source \u2192 Target Pairs\n", "h2")
-        put("\u2022  ", "bullet")
-        put("FortiGate", "bold")
-        put(" (YAML) \u2192 ", "bullet")
-        put("Cisco FTD", "bold")
-        put(" (FDM REST API)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("FortiGate", "bold")
-        put(" (YAML) \u2192 ", "bullet")
-        put("Palo Alto PAN-OS", "bold")
-        put(" (XML API)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco ASA", "bold")
-        put(" (text) \u2192 ", "bullet")
-        put("Palo Alto PAN-OS", "bold")
-        put(" (XML API)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Palo Alto", "bold")
-        put(" (XML export) \u2192 ", "bullet")
-        put("FortiGate", "bold")
-        put(" (CLI .conf, restored on the device)\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco FTD", "bold")
-        put(" (live FDM API or exported JSON) \u2192 ", "bullet")
-        put("FortiGate", "bold")
-        put(" (CLI .conf)\n\n", "bullet")
-        put("Note: ", "warning")
-        if self._cleanup_enabled:
-            put("When the target is FortiGate, the Import and Cleanup tabs are "
-                "disabled - FortiGate output is a CLI .conf file you restore "
-                "from the FortiGate GUI (System \u2192 Configuration \u2192 Restore).\n\n",
-                "italic")
-        else:
-            put("When the target is FortiGate, the Import tab is "
-                "disabled - FortiGate output is a CLI .conf file you restore "
-                "from the FortiGate GUI (System \u2192 Configuration \u2192 Restore).\n\n",
-                "italic")
+        for _text, _tags in help_overview_segments(directions):
+            put(_text, *_tags)
+        put("\n")
+        if fg_target:
+            put("Note: ", "warning")
+            if self._cleanup_enabled:
+                put("When the target is FortiGate, the Import and Cleanup tabs are "
+                    "disabled - FortiGate output is a CLI .conf file you apply on "
+                    "the FortiGate yourself (see the direction's section under Tab 1).\n\n",
+                    "italic")
+            else:
+                put("When the target is FortiGate, the Import tab is "
+                    "disabled - FortiGate output is a CLI .conf file you apply on "
+                    "the FortiGate yourself (see the direction's section under Tab 1).\n\n",
+                    "italic")
 
         # ----- Getting Started -----
         put("Getting Started\n", "h1")
         put("=" * 70 + "\n\n", "separator")
 
         put("Step 1: Select Source and Target\n", "h2")
-        put("Use the toolbar at the top of the window. The Target dropdown "
-            "auto-narrows based on the Source you pick (e.g., choosing Palo Alto "
-            "as source locks Target to FortiGate).\n\n")
+        if len(directions) == 1:
+            put("Use the toolbar at the top of the window. This build converts "
+                f"{help_direction_title(*directions[0])} only.\n\n")
+        elif ("Palo Alto", "FortiGate") in directions:
+            put("Use the toolbar at the top of the window. The Target dropdown "
+                "auto-narrows based on the Source you pick (e.g., choosing Palo Alto "
+                "as source locks Target to FortiGate).\n\n")
+        else:
+            put("Use the toolbar at the top of the window. The Target dropdown "
+                "auto-narrows based on the Source you pick.\n\n")
 
         put("Step 2: Convert\n", "h2")
-        put("Run the Convert tab to produce JSON files (FTD / PAN-OS targets) "
-            "or a .conf file (FortiGate target).\n\n")
+        if api_target and fg_target:
+            put(f"Run the Convert tab to produce JSON files ({api_slash} targets) "
+                "or a .conf file (FortiGate target).\n\n")
+        elif api_target:
+            put("Run the Convert tab to produce JSON files.\n\n")
+        else:
+            put("Run the Convert tab to produce a .conf file.\n\n")
 
         put("Step 3: Deliver to the Target Device\n", "h2")
-        put("\u2022  ", "bullet")
-        put("FTD or PAN-OS target: ", "bold")
-        put("use the Import tab to push via API.\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("FortiGate target: ", "bold")
-        put("upload the generated .conf via the FortiGate GUI's Restore feature. "
-            "No Import tab is used.\n\n", "bullet")
+        if api_target:
+            put("\u2022  ", "bullet")
+            put(f"{api_or} target: ", "bold")
+            put("use the Import tab to push via API.\n" if fg_target
+                else "use the Import tab to push via API.\n\n", "bullet")
+        if fg_target:
+            put("\u2022  ", "bullet")
+            put("FortiGate target: ", "bold")
+            put("apply the generated .conf on the FortiGate yourself (CLI paste, "
+                "or Restore where the direction's section says it works). "
+                "No Import tab is used.\n\n", "bullet")
 
         put("Step 4: Verify\n", "h2")
         put("Use the ", "")
         put("Config Viewer", "bold")
-        put(" tab to browse JSON output. (Not used for FortiGate .conf output.)\n\n", "")
+        if api_target and fg_target:
+            put(" tab to browse JSON output. (Not used for FortiGate .conf output.)\n\n", "")
+        elif api_target:
+            put(" tab to browse JSON output.\n\n", "")
+        else:
+            put(" tab to browse the converted output.\n\n", "")
 
         if self._cleanup_enabled:
             put("Step 5: Rollback if Needed\n", "h2")
             put("Use the ", "")
             put("Cleanup", "bold")
-            put(" tab to delete imported objects from FTD or PAN-OS. (Not available "
-                "when the target is FortiGate.)\n\n", "")
+            if api_target and fg_target:
+                put(f" tab to delete imported objects from {api_or}. (Not available "
+                    "when the target is FortiGate.)\n\n", "")
+            else:
+                put(f" tab to delete imported objects from {api_or or 'the target'}.\n\n", "")
 
         put(f"Step {6 if self._cleanup_enabled else 5}: Configure SNMP "
             "Monitoring (FTD targets only)\n", "h2")
@@ -3443,66 +4247,103 @@ class App(tk.Tk):
 
         put("Input Field by Source\n", "h2")
         put("The Convert tab's input field changes based on the selected source:\n\n")
-        put("\u2022  ", "bullet")
-        put("FortiGate: ", "bold")
-        put("Input YAML - path to a FortiGate config exported as YAML.\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco ASA: ", "bold")
-        put("Input Config - plain-text ASA config (.txt, .cfg, .conf).\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Palo Alto: ", "bold")
-        put("Input XML - a PAN-OS configuration export (running-config XML).\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Cisco FTD: ", "bold")
-        put("two modes - ", "bullet")
-        put("live API", "italic")
-        put(" (enter FTD Host / IP plus FTD username, then a password prompt) "
-            "or ", "bullet")
-        put("file mode", "italic")
-        put(" (check the toggle and browse to an exported FTD config JSON).\n\n",
-            "bullet")
+        if "FortiGate" in help_sources:
+            put("\u2022  ", "bullet")
+            put("FortiGate: ", "bold")
+            put("FortiGate Config (YAML) - path to a FortiGate config exported as YAML.\n",
+                "bullet")
+        if "Cisco ASA" in help_sources:
+            put("\u2022  ", "bullet")
+            put("Cisco ASA: ", "bold")
+            put("Cisco ASA Config (Text) - plain-text ASA config (.txt, .cfg, .conf).\n",
+                "bullet")
+        if "Palo Alto" in help_sources:
+            put("\u2022  ", "bullet")
+            put("Palo Alto: ", "bold")
+            put("Palo Alto Config (XML) - a PAN-OS configuration export "
+                "(running-config XML).\n", "bullet")
+        if "Cisco FTD" in help_sources:
+            put("\u2022  ", "bullet")
+            put("Cisco FTD: ", "bold")
+            put("two modes - ", "bullet")
+            put("live API", "italic")
+            put(" (enter FTD Host / IP plus FTD username, then a password prompt) "
+                "or ", "bullet")
+            put("file mode", "italic")
+            put(" (check the toggle; the field becomes Cisco FTD Config (JSON) - "
+                "browse to an exported FTD config JSON).\n", "bullet")
+        put("\n")
+
+        if "Cisco FTD" in help_sources:
+            put("Where the FTD JSON file comes from: ", "bold")
+            put("FDM has no button that exports it. Connect once with the reader "
+                "in ", "")
+            put("CiscoFTDToFortiGateTool/ftd_reader.py", "code")
+            put(" and save what ", "")
+            put("FTDReader.read_all()", "code")
+            put(" returns with ", "")
+            put("json.dump", "code")
+            put(", or collect the sections from the FDM REST API yourself. The "
+                "file must be one JSON object whose keys are the section names, "
+                "each holding a list of objects or FDM's own ", "")
+            put('{"items": [...]}', "code")
+            put(" page: ", "")
+            put(", ".join(FTD_FILE_SECTIONS), "code")
+            put(". A missing section is read as empty and that part of the "
+                "conversion is skipped.\n\n", "")
 
         put("Other Convert Fields\n", "h2")
         put("\u2022  Output Directory: ", "bullet")
         put("Where generated files are saved. Auto-set to the input file's "
             "folder when you browse.\n", "bullet")
         put("\u2022  Output Base Name: ", "bullet")
-        put("Prefix for output files. Defaults: ", "bullet")
-        put("ftd_config", "code")
-        put(" (FTD target), ", "bullet")
-        put("pa_config", "code")
-        put(" (PAN-OS target), ", "bullet")
-        put("fg_config", "code")
-        put(" (FortiGate target).\n", "bullet")
+        _bases = [
+            (base, label) for base, label, on in (
+                ("ftd_config", "FTD target", ftd_target),
+                ("pa_config", "PAN-OS target", pa_target),
+                ("fg_config", "FortiGate target", fg_target),
+            ) if on
+        ]
+        if len(_bases) == 1:
+            put("Prefix for output files. Default: ", "bullet")
+            put(_bases[0][0], "code")
+            put(".\n", "bullet")
+        else:
+            put("Prefix for output files. Defaults: ", "bullet")
+            for _i, (_base, _label) in enumerate(_bases):
+                put(_base, "code")
+                put(f" ({_label})" + (".\n" if _i == len(_bases) - 1 else ", "),
+                    "bullet")
         put("\u2022  Target Model: ", "bullet")
-        put("Hardware model for the target appliance - controls interface "
-            "port mapping and port count. Not applicable when the target is "
-            "FortiGate.\n", "bullet")
-        put("\u2022  HA Port / FTD Username: ", "bullet")
-        put("This field is repurposed by source/target. With FTD as ", "bullet")
-        put("target", "italic")
-        put(" it is the optional HA port (e.g. ", "bullet")
-        put("Ethernet1/X", "code")
-        put("). With FTD as ", "bullet")
-        put("source", "italic")
-        put(" (live API mode) it is the FTD username. Disabled otherwise.\n", "bullet")
+        if fg_target:
+            put("Hardware model for the target appliance - controls interface "
+                "port mapping and port count. Not applicable when the target is "
+                "FortiGate.\n", "bullet")
+        else:
+            put("Hardware model for the target appliance - controls interface "
+                "port mapping and port count.\n", "bullet")
+        for _text, _tags in help_shared_field_segments(directions):
+            put(_text, *_tags)
         put("\u2022  Pretty-print JSON output: ", "bullet")
         put("Formats JSON with indentation. Enabled by default.\n\n", "bullet")
 
         put("Output Format\n", "h2")
-        put("\u2022  ", "bullet")
-        put("FTD or PAN-OS target: ", "bold")
-        put("multiple JSON files (e.g. ", "bullet")
-        put("{base}_address_objects.json", "code")
-        put(", ", "bullet")
-        put("{base}_access_rules.json", "code")
-        put(") consumed by the Import tab.\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("FortiGate target: ", "bold")
-        put("a single ", "bullet")
-        put("{base}.conf", "code")
-        put(" CLI file you restore from the FortiGate GUI (System \u2192 "
-            "Configuration \u2192 Restore).\n\n", "bullet")
+        if api_target:
+            put("\u2022  ", "bullet")
+            put(f"{api_or} target: ", "bold")
+            put("multiple JSON files (e.g. ", "bullet")
+            put("{base}_address_objects.json", "code")
+            put(", ", "bullet")
+            put("{base}_access_rules.json", "code")
+            put(") consumed by the Import tab.\n" if fg_target
+                else ") consumed by the Import tab.\n\n", "bullet")
+        if fg_target:
+            put("\u2022  ", "bullet")
+            put("FortiGate target: ", "bold")
+            put("a single ", "bullet")
+            put("{base}.conf", "code")
+            put(" CLI file you apply on the FortiGate yourself - how depends on "
+                "the direction, see its section below.\n\n", "bullet")
 
         put("Automatic VLAN Conflict Resolution (FortiGate \u2192 FTD)\n", "h2")
         put("FortiGate allows VLAN interfaces on different parents to share a "
@@ -3518,24 +4359,32 @@ class App(tk.Tk):
         put("[remapped from VLAN N]", "code")
         put("), and counted in the conversion summary.\n\n", "bullet")
 
-        put("Interface Aggregation Scale-Up (FortiGate \u2192 FTD / Palo Alto)\n", "h2")
+        fg_pa = ("FortiGate", "Palo Alto PAN-OS") in directions
+        put("Interface Aggregation Scale-Up (FortiGate \u2192 FTD / Palo Alto)\n"
+            if fg_pa else
+            "Interface Aggregation Scale-Up (FortiGate \u2192 FTD)\n", "h2")
         put("Optional. Lets you add bandwidth and redundancy on the target side "
             "during conversion - grow an existing aggregate, or turn a plain "
             "physical interface into one. The ", "")
         put("Interface Aggregation", "bold")
-        put(" panel appears on the Convert tab for FortiGate \u2192 FTD and "
-            "FortiGate \u2192 Palo Alto migrations. Leave it empty to migrate "
-            "interfaces 1:1 (default).\n\n", "")
-        put("On Palo Alto the same controls map to PAN-OS equivalents: a "
-            "Port-Channel becomes an ", "")
-        put("aggregate-ethernet", "italic")
-        put(" (LACP) interface, and a Bridge Group becomes a Layer-2 ", "")
-        put("VLAN", "italic")
-        put(" whose member ports are bridged and whose IP lives on a ", "")
-        put("vlan.N", "code")
-        put(" interface (the SVI). Port names use the PAN-OS form (", "")
-        put("ethernet1/5", "code")
-        put(").\n\n", "")
+        if fg_pa:
+            put(" panel appears on the Convert tab for FortiGate \u2192 FTD and "
+                "FortiGate \u2192 Palo Alto migrations. Leave it empty to migrate "
+                "interfaces 1:1 (default).\n\n", "")
+            put("On Palo Alto the same controls map to PAN-OS equivalents: a "
+                "Port-Channel becomes an ", "")
+            put("aggregate-ethernet", "italic")
+            put(" (LACP) interface, and a Bridge Group becomes a Layer-2 ", "")
+            put("VLAN", "italic")
+            put(" whose member ports are bridged and whose IP lives on a ", "")
+            put("vlan.N", "code")
+            put(" interface (the SVI). Port names use the PAN-OS form (", "")
+            put("ethernet1/5", "code")
+            put(").\n\n", "")
+        else:
+            put(" panel appears on the Convert tab for FortiGate \u2192 FTD "
+                "migrations. Leave it empty to migrate "
+                "interfaces 1:1 (default).\n\n", "")
         put("To use it, click ", "")
         put("+ Add Interface", "bold")
         put(" to add a row, then for each row:\n\n", "")
@@ -3599,6 +4448,11 @@ class App(tk.Tk):
             "already belong to a port channel or virtual switch (only the parent "
             "is shown) and the dedicated management and HA ports.\n\n", "italic")
 
+        # Per-direction sections (input, what is and is not converted) for
+        # the directions this build includes.
+        for _text, _tags in help_direction_segments(directions):
+            put(_text, *_tags)
+
         put("How to Run\n", "h2")
         put("1.  Pick Source and Target in the toolbar.\n", "bullet")
         put("2.  Provide the input (browse to a file, or for FTD live mode "
@@ -3613,10 +4467,13 @@ class App(tk.Tk):
         # ----- Import Tab -----
         put("Tab 2: Import\n", "h1")
         put("=" * 70 + "\n\n", "separator")
-        put("Pushes the converted JSON files to a Cisco FTD or Palo Alto PAN-OS "
-            "appliance via its management API. ", "")
-        put("Disabled when the target is FortiGate", "warning")
-        put(" - use the FortiGate GUI's Restore feature instead.\n\n", "")
+        put(f"Pushes the converted JSON files to a {api_long or 'target'} "
+            "appliance via its management API. " if fg_target else
+            f"Pushes the converted JSON files to a {api_long or 'target'} "
+            "appliance via its management API.\n\n", "")
+        if fg_target:
+            put("Disabled when the target is FortiGate", "warning")
+            put(" - apply the generated .conf on the FortiGate instead.\n\n", "")
 
         put("Connection Fields\n", "h2")
         put("\u2022  Host / IP: ", "bullet")
@@ -3632,8 +4489,11 @@ class App(tk.Tk):
         put("\u2022  JSON Base Name: ", "bullet")
         put("Must match the base name used during conversion.\n", "bullet")
         put("\u2022  Workers: ", "bullet")
-        put("Concurrent API threads (1-32, default 6). FTD only; disabled "
-            "for PAN-OS.\n", "bullet")
+        if pa_target:
+            put("Concurrent API threads (1-32, default 6). FTD only; disabled "
+                "for PAN-OS.\n", "bullet")
+        else:
+            put("Concurrent API threads (1-32, default 6).\n", "bullet")
         put("\u2022  Deploy / Commit after import: ", "bullet")
         put("Activate the configuration on the appliance after import "
             "completes.\n", "bullet")
@@ -3641,6 +4501,10 @@ class App(tk.Tk):
         put("Prints full API request/response payloads to the console.\n\n", "bullet")
 
         put("Selective Import\n", "h2")
+        if pa_target:
+            put("Shown for a Cisco FTD target only. A Palo Alto PAN-OS import "
+                "always pushes every object type, so the section is hidden for "
+                "that target; your FTD selections are kept if you switch back.\n\n")
         put("By default (no boxes checked), all object types are imported in "
             "dependency order. Check one or more to import only those types:\n\n")
         put("\u2022  Physical Interfaces", "bullet")
@@ -3663,6 +4527,9 @@ class App(tk.Tk):
         put(" - groups of service objects\n", "bullet")
         put("\u2022  Static Routes", "bullet")
         put(" - IPv4 static route entries\n", "bullet")
+        put("\u2022  NAT Rules", "bullet")
+        put(" - address and port translation rules, when the conversion "
+            "wrote any\n", "bullet")
         put("\u2022  Access Rules", "bullet")
         put(" - firewall policy / access control rules\n\n", "bullet")
 
@@ -3677,20 +4544,26 @@ class App(tk.Tk):
             "CLI flag ", "bullet")
         put("--skip-existing", "code")
         put(".\n", "bullet")
-        put("\u2022  ", "bullet")
-        put("Palo Alto PAN-OS target: ", "bold")
-        put("the XML API ", "bullet")
-        put("set", "code")
-        put(" action natively merges into existing entries, so re-running an "
-            "import keeps existing objects in sync without an explicit update "
-            "step.\n", "bullet")
+        if pa_target:
+            put("\u2022  ", "bullet")
+            put("Palo Alto PAN-OS target: ", "bold")
+            put("the XML API ", "bullet")
+            put("set", "code")
+            put(" action natively merges into existing entries, so re-running an "
+                "import keeps existing objects in sync without an explicit update "
+                "step.\n", "bullet")
         put("\u2022  ", "bullet")
         put("Physical interfaces (FTD): ", "bold")
         put("always PUT - they pre-exist on the device.\n\n", "bullet")
         put("Tip: ", "tip")
-        put("Imports are safe to re-run. Existing objects are updated in place "
-            "(FTD) or merged (PAN-OS) rather than skipped, so the target stays "
-            "in sync with your source config.\n\n")
+        if pa_target:
+            put("Imports are safe to re-run. Existing objects are updated in place "
+                "(FTD) or merged (PAN-OS) rather than skipped, so the target stays "
+                "in sync with your source config.\n\n")
+        else:
+            put("Imports are safe to re-run. Existing objects are updated in place "
+                "rather than skipped, so the target stays "
+                "in sync with your source config.\n\n")
 
         put("How to Run\n", "h2")
         put("1.  Enter ", "bullet")
@@ -3702,7 +4575,7 @@ class App(tk.Tk):
         put(".\n", "bullet")
         put("2.  Set the Config Directory to your Convert output folder.\n", "bullet")
         put("3.  Verify the JSON Base Name matches the conversion output.\n", "bullet")
-        put("4.  (Optional) Check specific object types for selective import.\n", "bullet")
+        put("4.  (Optional, FTD target) Check specific object types for selective import.\n", "bullet")
         put("5.  (Optional) Check ", "bullet")
         put("Deploy/Commit after import", "bold")
         put(" to activate immediately.\n", "bullet")
@@ -3714,9 +4587,16 @@ class App(tk.Tk):
         if self._cleanup_enabled:
             put("Tab 3: Cleanup / Rollback\n", "h1")
             put("=" * 70 + "\n\n", "separator")
-            put("Deletes imported objects from a Cisco FTD or PAN-OS appliance. ", "")
-            put("Disabled when the target is FortiGate", "warning")
-            put(".\n\n", "")
+            _cln = " or ".join(
+                n for n, on in (("Cisco FTD", ftd_target), ("PAN-OS", pa_target))
+                if on
+            ) or "target"
+            if fg_target:
+                put(f"Deletes imported objects from a {_cln} appliance. ", "")
+                put("Disabled when the target is FortiGate", "warning")
+                put(".\n\n", "")
+            else:
+                put(f"Deletes imported objects from a {_cln} appliance.\n\n", "")
             put("Cleanup Password: ", "warning")
             put("Cleanup is gated by a password to prevent accidental destructive "
                 "runs. The first time you use Cleanup, enter the built-in default "
@@ -3739,10 +4619,15 @@ class App(tk.Tk):
             put("\u2022  Delete ALL custom objects: ", "bullet")
             put("Master checkbox that selects every object type.\n", "bullet")
             put("\u2022  Individual checkboxes: ", "bullet")
-            put("Delete specific types: Access Rules, Static Routes, Subinterfaces, "
-                "EtherChannels, Security Zones, Bridge Groups, Service Groups, "
-                "Service Objects, Address Groups, Address Objects, SNMP Hosts & "
-                "Users, Physical Interfaces (reset to defaults).\n\n", "bullet")
+            put("Delete specific types. The list follows the target platform "
+                "and shows only what its cleanup can delete.\n", "bullet")
+            for _target, _options in CLEANUP_DELETE_OPTIONS.items():
+                if _target not in help_targets:
+                    continue
+                put(f"    {CLEANUP_DEVICE_NAMES.get(_target, _target)}: ", "bullet")
+                put(", ".join(label for _k, label, _f in _options) + ".\n", "bullet")
+            put("Before anything is deleted, a confirmation lists exactly the "
+                "types that will be removed.\n\n", "bullet")
 
             put("Flags\n", "h2")
             put("\u2022  Dry run (preview only): ", "bullet")
@@ -3864,22 +4749,42 @@ class App(tk.Tk):
         # ----- Config Viewer Tab -----
         put(f"Tab {viewer_tab_num}: Config Viewer\n", "h1")
         put("=" * 70 + "\n\n", "separator")
-        put("Browse and search the generated JSON files without leaving the "
-            "application. (Designed for FTD / PAN-OS JSON output; FortiGate "
-            ".conf output is plain text and is not displayed here.)\n\n")
+        _outputs = " and ".join(
+            o for o, on in ((f"{api_slash} JSON output", api_target),
+                            ("FortiGate .conf output", fg_target)) if on
+        )
+        _inputs = [
+            label for src, label in (
+                ("FortiGate", "FortiGate YAML"), ("Palo Alto", "Palo Alto XML"),
+                ("Cisco ASA", "Cisco ASA"), ("Cisco FTD", "FTD JSON"),
+            ) if src in help_sources
+        ]
+        _inputs_text = (
+            ", ".join(_inputs[:-1]) + " or " + _inputs[-1]
+            if len(_inputs) > 1 else "".join(_inputs)
+        )
+        put("Browse and search the converted files without leaving the "
+            f"application: {_outputs}. "
+            "Open File... shows any single text file, such as a "
+            f"{_inputs_text} source file.\n\n")
 
         put("How to Use\n", "h2")
-        put("1.  Set the Config Directory to the folder with your JSON files.\n", "bullet")
-        put("2.  Enter the JSON Base Name (e.g., ", "bullet")
-        put("ftd_config", "code")
-        put(" or ", "bullet")
-        put("pa_config", "code")
+        put("1.  Set the Config Directory to the folder with your converted files. "
+            "Starting a conversion fills in the folder and base name for you.\n", "bullet")
+        put("2.  Enter the Base Name (e.g., ", "bullet")
+        for _i, (_base, _label) in enumerate(_bases):
+            if _i:
+                put(" or ", "bullet")
+            put(_base, "code")
         put(").\n", "bullet")
         put("3.  Click ", "bullet")
         put("Load Files", "bold")
-        put(". The left pane shows all matching files.\n", "bullet")
-        put("4.  Click a file to view its contents (auto-formatted as "
-            "pretty-printed JSON) in the right pane.\n", "bullet")
+        put(". The left pane shows all matching files. To view any other "
+            "file, click ", "bullet")
+        put("Open File...", "bold")
+        put(" and pick it.\n", "bullet")
+        put("4.  Click a file to view its contents in the right pane (JSON is "
+            "auto-formatted; other text is shown as it is).\n", "bullet")
         put("5.  Use the Search bar to find text within the displayed file:\n", "bullet")
         put("    \u2013  Type a term and press Enter or click Find Next.\n", "sub_bullet")
         put("    \u2013  Click Find Prev to search backward.\n", "sub_bullet")
@@ -4242,16 +5147,22 @@ class App(tk.Tk):
         argv: List[str],
         text_widget: tk.Text,
         label: str = "Operation",
+        on_done: Optional[Any] = None,
     ) -> None:
         """
         Run a module's main(argv) in a background thread while capturing
         all stdout/stderr output and streaming it to the given text widget.
+
+        ``on_done`` (optional, no arguments) is called on the Tk main thread
+        once the operation has finished and the buttons are enabled again.
         """
         if self._running:
             messagebox.showwarning(
                 "Busy", "An operation is already running. Please wait.",
             )
             return
+
+        self._on_done = on_done
 
         self._clear_output(text_widget)
         self._append_output(text_widget, f"> {label} {' '.join(_redact_argv(argv))}\n\n")
@@ -4353,6 +5264,13 @@ class App(tk.Tk):
                     self._set_buttons_state(tk.NORMAL)
                     self.status_var.set("Ready")
                     self._update_matrix_rain()
+                    on_done = getattr(self, "_on_done", None)
+                    self._on_done = None
+                    if callable(on_done):
+                        try:
+                            on_done()
+                        except Exception:  # a notice must never break the app
+                            pass
                     return
                 self._append_output(widget, text)
         except queue.Empty:
@@ -4409,7 +5327,21 @@ class App(tk.Tk):
             return None
         return str(num)
 
+    def _sync_viewer_to_convert(self) -> None:
+        """Point the Config Viewer at the Convert tab's output folder and name."""
+        viewer_dir = getattr(self, "viewer_dir_var", None)
+        viewer_base = getattr(self, "viewer_base_var", None)
+        if viewer_dir is None or viewer_base is None:
+            return
+        outdir = self.conv_outdir_var.get().strip()
+        base = self.conv_output_var.get().strip()
+        if outdir:
+            viewer_dir.set(outdir)
+        if base:
+            viewer_base.set(base)
+
     def _run_convert(self) -> None:
+        self._sync_viewer_to_convert()
         is_asa = self._current_source == "Cisco ASA"
         is_pa_source = self._current_source == "Palo Alto"
         is_ftd_source = self._current_source == "Cisco FTD"
@@ -4552,7 +5484,46 @@ class App(tk.Tk):
             else:
                 main_fn = convert_main
 
-        self._run_in_thread(main_fn, argv, self.conv_output, "Convert")
+        on_done: Optional[Any] = None
+        if self._current_source == "FortiGate":
+            # After the run, warn about source sections the converter skipped.
+            # The stamp taken now tells a fresh summary from an old one.
+            summary_path = f"{full_base}_summary.json"
+            on_done = functools.partial(
+                self._notify_not_converted, summary_path,
+                _file_stamp(summary_path),
+            )
+
+        self._run_in_thread(
+            main_fn, argv, self.conv_output, "Convert", on_done=on_done,
+        )
+
+    def _notify_not_converted(
+        self,
+        summary_path: str,
+        stamp_before: Optional[Tuple[int, int]] = None,
+    ) -> None:
+        """Warn about FortiGate sections the finished conversion left out.
+
+        Reads ``not_converted`` from the summary file the converter wrote and
+        shows a themed warning listing each section. Shows nothing when the
+        list is empty, when the file is missing or unreadable, or when the
+        file is unchanged since before the run (a failed conversion leaving
+        an earlier run's summary behind). Never raises.
+        """
+        try:
+            stamp_after = _file_stamp(summary_path)
+            if stamp_after is None or stamp_after == stamp_before:
+                return
+            message = _build_not_converted_message(
+                _read_not_converted(summary_path),
+            )
+            if message:
+                self._show_message(
+                    "Sections Not Converted", message, kind="warning",
+                )
+        except Exception:  # a notice must never break a finished conversion
+            pass
 
     def _run_import(self) -> None:
         # Import to FortiGate via API is not supported - config is applied manually
@@ -4582,45 +5553,30 @@ class App(tk.Tk):
         base = self.imp_base_var.get().strip() or ("pa_config" if is_pa else "ftd_config")
         full_base = os.path.join(impdir, base) if impdir else base
 
-        # Credential/host values use the --flag=value form so values starting
-        # with '-' aren't mistaken for flags by argparse.
-        if is_pa:
-            argv = [
-                f"--host={host}",
-                f"--username={self.imp_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-                "--input", full_base,
-            ]
-            if self.imp_deploy_var.get():
-                argv.append("--commit")
-            if self.imp_debug_var.get():
-                argv.append("--debug")
+        workers = ""
+        if not is_pa:
+            validated = self._validated_workers(self.imp_workers_var.get())
+            if validated is None:
+                return
+            workers = validated
 
+        # Each importer gets only its own options; selective-import flags come
+        # from the current target's ticks only (see build_import_argv).
+        argv = build_import_argv(
+            self._current_platform,
+            host=host,
+            username=self.imp_user_var.get().strip(),
+            password=password,
+            base=full_base,
+            workers=workers,
+            deploy=self.imp_deploy_var.get(),
+            debug=self.imp_debug_var.get(),
+            update_existing=self.imp_update_existing_var.get(),
+            ticks=self._selective_import_ticks(),
+        )
+        if is_pa:
             self._run_in_thread(pa_import_main, argv, self.imp_output, "Import (PAN-OS)")
         else:
-            workers = self._validated_workers(self.imp_workers_var.get())
-            if workers is None:
-                return
-            argv = [
-                f"--host={host}",
-                f"--username={self.imp_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-                "--base", full_base,
-                "--workers", workers,
-            ]
-
-            if self.imp_deploy_var.get():
-                argv.append("--deploy")
-            if self.imp_debug_var.get():
-                argv.append("--debug")
-            if not self.imp_update_existing_var.get():
-                argv.append("--skip-existing")
-
-            # Selective import flags
-            selected = [k for k, v in self.imp_only_vars.items() if v.get()]
-            for key in selected:
-                argv.append(f"--only-{key}")
-
             self._run_in_thread(import_main, argv, self.imp_output, "Import")
 
     # ------------------------------------------------------------------
@@ -4881,93 +5837,52 @@ class App(tk.Tk):
             messagebox.showerror("Missing Field", f"Please enter the {platform_label} password.")
             return
 
-        # Credential/host values use the --flag=value form so values starting
-        # with '-' aren't mistaken for flags by argparse.
-        if is_pa:
-            argv = [
-                f"--host={host}",
-                f"--username={self.cln_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-            ]
+        # Only the selected target's own ticks count: ticks kept for another
+        # target are never sent and never named in the confirmation.
+        target = self._current_platform
+        ticks = self._cleanup_delete_ticks()
+        delete_all = bool(self.cln_all_var.get())
+        dry_run = bool(self.cln_dry_var.get())
+        if not delete_all and not cleanup_delete_flags(target, ticks):
+            messagebox.showerror(
+                "Nothing Selected",
+                "Please check 'Delete ALL' or select specific object types.",
+            )
+            return
 
-            if self.cln_dry_var.get():
-                argv.append("--dry-run")
-            if self.cln_deploy_var.get():
-                argv.append("--commit")
-
-            if self.cln_all_var.get():
-                argv.append("--delete-all")
-            else:
-                selected = [k for k, v in self.cln_del_vars.items() if v.get()]
-                if not selected:
-                    messagebox.showerror(
-                        "Nothing Selected",
-                        "Please check 'Delete ALL' or select specific object types.",
-                    )
-                    return
-                # Map checkbox keys to the flags panos_api_cleanup.py actually
-                # defines. Keys with no PA flag are hidden/unchecked on the
-                # PAN-OS layout, so None lookups can't happen here - but skip
-                # them defensively anyway.
-                for key in selected:
-                    flag = CLEANUP_PA_FLAGS.get(key)
-                    if flag and flag not in argv:
-                        argv.append(flag)
-
-            # Confirm before destructive cleanup
-            if not self.cln_dry_var.get():
-                if not self._ask_yes_no(
-                    "Confirm Cleanup",
-                    "This will DELETE objects from the PAN-OS device.\n\n"
-                    "Are you sure you want to proceed?\n\n"
-                    "(Use 'Dry run' to preview first)",
-                ):
-                    return
-
-            self._run_in_thread(pa_cleanup_main, argv, self.cln_output, "Cleanup (PAN-OS)")
-        else:
+        workers = ""
+        if not is_pa:
             workers = self._validated_workers(self.cln_workers_var.get())
             if workers is None:
                 return
-            argv = [
-                f"--host={host}",
-                f"--username={self.cln_user_var.get().strip() or 'admin'}",
-                f"--password={password}",
-                "--appliance-model", self.cln_model_var.get(),
-                "--workers", workers,
-                "--yes",  # skip CLI interactive prompt (GUI has its own dialog)
-            ]
+        try:
+            argv = build_cleanup_argv(
+                target,
+                host=host,
+                username=self.cln_user_var.get().strip(),
+                password=password,
+                model=self.cln_model_var.get(),
+                workers=workers,
+                dry_run=dry_run,
+                deploy=bool(self.cln_deploy_var.get()),
+                delete_all=delete_all,
+                ticks=ticks,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Cleanup Not Started", str(exc))
+            return
 
-            if self.cln_dry_var.get():
-                argv.append("--dry-run")
-            if self.cln_deploy_var.get():
-                argv.append("--deploy")
+        # Confirm before destructive cleanup, naming what will be deleted
+        if not dry_run:
+            if not self._ask_yes_no(
+                "Confirm Cleanup",
+                cleanup_confirm_message(target, ticks, delete_all),
+            ):
+                return
 
-            if self.cln_all_var.get():
-                argv.append("--delete-all")
-            else:
-                selected = [k for k, v in self.cln_del_vars.items() if v.get()]
-                if not selected:
-                    messagebox.showerror(
-                        "Nothing Selected",
-                        "Please check 'Delete ALL' or select specific object types.",
-                    )
-                    return
-                for key in selected:
-                    flag = CLEANUP_FTD_FLAGS.get(key)
-                    if flag:
-                        argv.append(flag)
-
-            # Confirm before destructive cleanup
-            if not self.cln_dry_var.get():
-                if not self._ask_yes_no(
-                    "Confirm Cleanup",
-                    "This will DELETE objects from the FTD device.\n\n"
-                    "Are you sure you want to proceed?\n\n"
-                    "(Use 'Dry run' to preview first)",
-                ):
-                    return
-
+        if is_pa:
+            self._run_in_thread(pa_cleanup_main, argv, self.cln_output, "Cleanup (PAN-OS)")
+        else:
             self._run_in_thread(cleanup_main, argv, self.cln_output, "Cleanup")
 
 
