@@ -306,7 +306,7 @@ source→target pairs but several UI elements still carry FTD-centric defaults o
     the Palo Alto → FortiGate and Cisco FTD → FortiGate pipelines (added in v1.5.0 / v1.6.0).
   - Priority: Medium.
 
-- [ ] Simplify the window-title template
+- [x] Simplify the window-title template
   - Scope: Seven hardcoded title strings across `_on_platform_change` branches.
     Replace with a single template: `f"Firewall Migration Tool - {source} → {target} v{APP_VERSION}"`.
   - Benefit: Fewer bespoke strings, consistent formatting, one place to change wording.

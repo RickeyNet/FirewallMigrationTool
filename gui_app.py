@@ -296,10 +296,37 @@ DEFAULT_OUTPUT_BASES = {"", "ftd_config", "pa_config", "fg_config"}
 DEFAULT_DIR = APP_DIR
 
 
-def _profile_title(default: str) -> str:
-    if APP_TITLE_OVERRIDE:
-        return APP_TITLE_OVERRIDE.format(version=APP_VERSION)
-    return default
+DEFAULT_PRODUCT_NAME = "Firewall Migration Tool"
+
+
+def _build_window_title(
+    source: str = "",
+    target: str = "",
+    version: Optional[str] = None,
+    profile_title: Optional[str] = None,
+) -> str:
+    """Build the main window title.
+
+    Form: ``Firewall Migration Tool - <source> → <target> v<version>``.
+
+    ``profile_title`` is the build profile's ``app_title`` (for example
+    ``"FortiGate to Cisco FTD Tool v{version}"``); it defaults to the running
+    build's. A restricted profile that names its own product keeps that title
+    as written - its name already says which migration it does - so only the
+    version is filled in. Without a source and target (at startup) the pair
+    is left out.
+    """
+    if version is None:
+        version = APP_VERSION
+    if profile_title is None:
+        profile_title = APP_TITLE_OVERRIDE
+    profile_title = (profile_title or "").strip()
+    product = profile_title.replace("v{version}", "").replace("{version}", "").strip()
+    if product and product != DEFAULT_PRODUCT_NAME:
+        return profile_title.replace("{version}", version)
+    if source and target:
+        return f"{DEFAULT_PRODUCT_NAME} - {source} → {target} v{version}"
+    return f"{DEFAULT_PRODUCT_NAME} v{version}"
 
 
 # ---------------------------------------------------------------------------
@@ -695,7 +722,7 @@ class App(tk.Tk):
 
     def __init__(self) -> None:
         super().__init__()
-        self._set_window_title(f"Firewall Migration Tool v{APP_VERSION}")
+        self._set_window_title()
         # Wide enough that the Convert tab's side-by-side layout (settings
         # left, console right) leaves usable console room at launch.
         self.geometry("1280x720")
@@ -764,8 +791,8 @@ class App(tk.Tk):
         self._build_ui()
         self._update_matrix_rain()
 
-    def _set_window_title(self, default: str) -> None:
-        self.title(_profile_title(default))
+    def _set_window_title(self, source: str = "", target: str = "") -> None:
+        self.title(_build_window_title(source, target))
 
     def _on_close(self) -> None:
         """WM_DELETE_WINDOW handler - warn before closing mid-operation."""
@@ -1273,16 +1300,6 @@ class App(tk.Tk):
 
             self._retitle_import_cleanup_tabs("PAN-OS")
 
-            source = self._current_source
-            if source == "Cisco ASA":
-                self._set_window_title(
-                    f"Cisco ASA to Palo Alto PAN-OS Migration Tool v{APP_VERSION}",
-                )
-            else:
-                self._set_window_title(
-                    f"FortiGate to Palo Alto PAN-OS Migration Tool v{APP_VERSION}",
-                )
-
         elif platform == "FortiGate":
             source = self._current_source
             # FTD→FG needs its own converter; PA→FG needs a different one
@@ -1347,16 +1364,6 @@ class App(tk.Tk):
 
             self._retitle_import_cleanup_tabs("FortiGate")
 
-            source = self._current_source
-            if source == "Cisco FTD":
-                self._set_window_title(
-                    f"Cisco FTD to FortiGate Migration Tool v{APP_VERSION}",
-                )
-            else:
-                self._set_window_title(
-                    f"Palo Alto to FortiGate Migration Tool v{APP_VERSION}",
-                )
-
         else:
             # Restore FTD defaults - also re-enable model combo if it was disabled
             self.conv_model_combo.configure(state="readonly")
@@ -1384,7 +1391,7 @@ class App(tk.Tk):
 
             self._retitle_import_cleanup_tabs("FTD")
 
-            self._set_window_title(f"FortiGate to Cisco FTD Converter v{APP_VERSION}")
+        self._set_window_title(self._current_source, self._current_platform)
 
         # Show/hide the interface-aggregation builder for the new direction.
         self._update_aggregation_visibility()
