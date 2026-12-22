@@ -109,6 +109,8 @@ class FTDAPIClient(FTDBaseClient):
         self._bridge_group_cache = {}            # BVI/BridgeGroup name -> {id: xxx, .}  (NO hardwareName)
         self._network_object_cache = {}          # object_name -> {id: xxx, .}
         self._caches_populated = False
+        # Subinterface logical name -> object; None until first needed
+        self._subinterface_name_cache: Optional[Dict[str, Dict[str, Any]]] = None
         self._nat_container_ids: Dict[str, str] = {}   # "object" / "manual" -> container id
 
 
@@ -721,6 +723,7 @@ class FTDAPIClient(FTDBaseClient):
         self._bridge_group_cache.clear()
         self._network_object_cache.clear()
         self._nat_container_ids.clear()
+        self._subinterface_name_cache = None
         self._caches_populated = False
 
     def create_network_object(self, obj: Dict, track_stats: bool = True) -> Tuple[bool, Optional[str]]:
@@ -1161,7 +1164,49 @@ class FTDAPIClient(FTDBaseClient):
         if bg:
             return True, bg
 
+        # 4) Subinterfaces are listed only under their parent interface
+        sub = self._subinterfaces_by_name().get(search)
+        if sub:
+            return True, sub
+
         return False, f"Interface {search} not found"
+
+    def _subinterfaces_by_name(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Subinterfaces of every cached physical interface and EtherChannel,
+        keyed by logical name.
+
+        Fetched on first use (one request per parent) and kept for the run.
+        If any parent's list cannot be read, the result is not kept, so the
+        next lookup tries again instead of trusting a partial list.
+        """
+        if self._subinterface_name_cache is not None:
+            return self._subinterface_name_cache
+
+        found: Dict[str, Dict[str, Any]] = {}
+        complete = True
+        parents = (
+            ("interfaces", self._physical_interface_cache),
+            ("etherchannelinterfaces", self._etherchannel_cache),
+        )
+        for path, cache in parents:
+            for parent in list(cache.values()):
+                parent_id = parent.get("id")
+                if not parent_id:
+                    continue
+                endpoint = f"{self.base_url}/devices/default/{path}/{parent_id}/subinterfaces"
+                ok, subs = self.get_paged_items(endpoint, page_limit=100)
+                if not ok or not isinstance(subs, list):
+                    complete = False
+                    continue
+                for sub in subs:
+                    sub_name = (sub.get("name") or "").strip()
+                    if sub_name:
+                        found.setdefault(sub_name, sub)
+
+        if complete:
+            self._subinterface_name_cache = found
+        return found
 
 
     def get_physical_interface(self, hardware_name: str) -> Tuple[bool, Union[Dict[str, Any], str]]:

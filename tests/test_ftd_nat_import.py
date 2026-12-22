@@ -212,6 +212,97 @@ def test_unresolved_reference_fails_that_rule_only(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Subinterface referenced by logical name only (no hardwareName)
+# ---------------------------------------------------------------------------
+PHYSICAL_SUBS = f"{BASE}/devices/default/interfaces/if-dmz/subinterfaces"
+CHANNEL_SUBS = f"{BASE}/devices/default/etherchannelinterfaces/ec-1/subinterfaces"
+SUB_PHYSICAL = {"id": "sub-10", "version": "v8", "name": "dmz_vlan10",
+                "hardwareName": "Ethernet1/2.10", "type": "subinterface"}
+SUB_CHANNEL = {"id": "sub-108", "version": "v9", "name": "users_vlan108",
+               "hardwareName": "Port-channel1.108", "type": "subinterface"}
+
+
+def _with_subinterfaces(client: Any) -> None:
+    lists = client.session.lists
+    lists[f"{BASE}/devices/default/etherchannelinterfaces"] = [
+        {"id": "ec-1", "version": "v7", "name": "uplink", "hardwareName": "Port-channel1",
+         "type": "etherchannelinterface"},
+    ]
+    lists[PHYSICAL_SUBS] = [SUB_PHYSICAL]
+    lists[f"{BASE}/devices/default/interfaces/if-out/subinterfaces"] = []
+    lists[CHANNEL_SUBS] = [SUB_CHANNEL]
+
+
+def test_subinterface_named_without_hardware_name_is_resolved(tmp_path: Path) -> None:
+    client = _client()
+    _with_subinterfaces(client)
+    rule = dict(
+        STATIC_RULE,
+        sourceInterface={"name": "dmz_vlan10", "type": "subinterface"},
+        destinationInterface={"name": "users_vlan108", "type": "subinterface"},
+    )
+    filename = _write(tmp_path, "cfg_object_nat_rules.json", [rule])
+
+    assert imp.import_object_nat_rules(client, filename) is True
+
+    payload = client.session.posts[0]["json"]
+    assert payload["sourceInterface"] == {
+        "version": "v8", "name": "dmz_vlan10", "id": "sub-10",
+        "hardwareName": "Ethernet1/2.10", "type": "subinterface",
+    }
+    assert payload["destinationInterface"] == {
+        "version": "v9", "name": "users_vlan108", "id": "sub-108",
+        "hardwareName": "Port-channel1.108", "type": "subinterface",
+    }
+    assert _nat_stats(client) == {"created": 1, "updated": 0, "failed": 0, "skipped": 0}
+
+
+def test_unknown_interface_name_still_fails_that_rule_only(tmp_path: Path) -> None:
+    client = _client()
+    _with_subinterfaces(client)
+    lost = dict(STATIC_RULE, name="lost-if", sourceInterface={"name": "no_such_vlan", "type": "subinterface"})
+    filename = _write(tmp_path, "cfg_object_nat_rules.json", [lost, STATIC_RULE])
+
+    assert imp.import_object_nat_rules(client, filename) is False
+
+    assert [p["json"]["name"] for p in client.session.posts] == ["web-vip"]
+    assert "no_such_vlan" in client.failed_items[0]["error"]
+
+
+def test_subinterface_lists_are_fetched_once_per_run() -> None:
+    client = _client()
+    _with_subinterfaces(client)
+    seen: List[str] = []
+    original_get = client.session.get
+
+    def counting_get(url: str, params: Any = None, timeout: int = 0) -> Any:
+        seen.append(url)
+        return original_get(url, params=params, timeout=timeout)
+
+    client.session.get = counting_get
+
+    for _ in range(3):
+        assert client.get_interface_by_name("dmz_vlan10")[0] is True
+        assert client.get_interface_by_name("no_such_vlan")[0] is False
+
+    assert seen.count(PHYSICAL_SUBS) == 1
+    assert seen.count(CHANNEL_SUBS) == 1
+
+
+def test_unreadable_subinterface_list_is_retried_on_the_next_lookup() -> None:
+    client = _client()
+    _with_subinterfaces(client)
+    del client.session.lists[CHANNEL_SUBS]          # answers 404 for now
+
+    assert client.get_interface_by_name("users_vlan108")[0] is False
+    assert client.get_interface_by_name("dmz_vlan10")[0] is True
+
+    client.session.lists[CHANNEL_SUBS] = [SUB_CHANNEL]
+    found, intf = client.get_interface_by_name("users_vlan108")
+    assert found is True and intf["id"] == "sub-108"
+
+
+# ---------------------------------------------------------------------------
 # Duplicates (a second run, or a run restarted partway)
 # ---------------------------------------------------------------------------
 def test_second_run_skips_the_identical_rule_instead_of_failing(tmp_path: Path) -> None:
