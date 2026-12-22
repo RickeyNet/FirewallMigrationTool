@@ -98,6 +98,26 @@ def test_bat_installs_from_requirements_file_and_stops_on_failure():
     assert "exit /b 1" in after and "call :restore_version" in after
 
 
+def test_bat_quotes_script_folder_inside_parenthesised_blocks():
+    """An unquoted %~dp0 inside ( ... ) breaks when the folder name has a ")"."""
+    text = (ROOT / "build.bat").read_text(encoding="utf-8")
+    depth = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.upper().startswith("REM"):
+            continue
+        if depth > 0 and "%~dp0" in stripped:
+            for part in stripped.split('"')[::2]:  # the text outside quotes
+                assert "%~dp0" not in part, f"build.bat line {number}: {stripped}"
+        unescaped = stripped.replace("^(", "").replace("^)", "")
+        outside = "".join(unescaped.split('"')[::2])
+        if outside.endswith("("):
+            depth += 1
+        if outside.startswith(")"):  # ") else (" closes one block, opens the next
+            depth -= 1
+    assert depth == 0
+
+
 def test_dry_run_prints_command_and_exits_zero():
     result = subprocess.run(
         [sys.executable, str(ROOT / "build_profile.py"), "full", "--dry-run"],

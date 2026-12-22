@@ -56,7 +56,8 @@ echo.
 REM Install dependencies if needed
 echo [1/3] Installing dependencies (Python 3.14)...
 if not exist "%~dp0requirements-dev.txt" (
-    echo [ERROR] Missing requirements file: %~dp0requirements-dev.txt
+    REM Keep the path quoted: an unquoted ")" in the folder name would close this block.
+    echo [ERROR] Missing requirements file: "%~dp0requirements-dev.txt"
     call :restore_version
     pause
     exit /b 1
