@@ -15,6 +15,7 @@ Work in progress since v1.6.0; the application version is still 1.6.0 until this
 **Output verbosity for the FTD importer and cleanup scripts (`-q` / `-v`)**
 
 - `ftd_api_importer.py` and `ftd_api_cleanup.py` accept `-q/--quiet` and a repeatable `-v/--verbose`. Quiet prints only `[FAIL]` lines, phase headings and the summaries; `-v` adds each API request (and, for the importer, each item's result); `-vv` also turns on debug output. Default output is unchanged. Both scripts share one level-aware output helper in `FortiGateToFTDTool/common.py`.
+- The login, token-refresh, deployment-polling and `--validate-only` messages printed by the shared FTD client (`ftd_api_base.py`) follow the same levels: quiet hides the login banner, deployment state changes and the per-endpoint `[OK]` lines, and keeps failures, the deployment result and the validation result. Default output is unchanged.
 
 **NAT rule import step in the FTD importer**
 
