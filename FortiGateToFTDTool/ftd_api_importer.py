@@ -48,72 +48,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 from concurrency_utils import run_with_retry, run_indexed_thread_pool
 from platform_profiles import is_ftd_1000, is_ftd_3100
 from ftd_api_base import FTDBaseClient
+from common import (  # noqa: F401  (re-exported for callers and tests)
+    QUIET, NORMAL, VERBOSE, DEBUG, set_verbosity, get_verbosity,
+    out as _out, out_request,
+)
 
 
 # Disable SSL warnings for self-signed certificates
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
-# ---------------------------------------------------------------------------
-# Output verbosity
-# ---------------------------------------------------------------------------
-# Every message this script prints goes through _out() with one of these
-# levels. A message is shown when the active verbosity is at least its level.
-QUIET = -1    # [FAIL] lines, phase headings and the final summary
-NORMAL = 0    # default output (what the script printed before -q/-v existed)
-VERBOSE = 1   # -v: per-request and per-item result detail
-DEBUG = 2     # -vv: also turns on the client's [DEBUG] output (same as --debug)
-
-_verbosity = NORMAL
-# Start of a line (printed with end=" ") that was held back because its level
-# was hidden. It is shown if the rest of the line turns out to be visible,
-# e.g. "  [3/9] Creating: x..." followed by "[FAIL ...]" in quiet mode.
-_held_line_start = ""
-# True while the last text written left the cursor mid-line.
-_line_open = False
-# Serializes _out() so worker threads cannot interleave its bookkeeping.
-_out_lock = threading.RLock()
-
-
-def set_verbosity(level: int) -> None:
-    """Set the active verbosity (QUIET, NORMAL, VERBOSE or DEBUG)."""
-    global _verbosity, _held_line_start, _line_open
-    _verbosity = level
-    _held_line_start = ""
-    _line_open = False
-
-
-def get_verbosity() -> int:
-    """Return the active verbosity level."""
-    return _verbosity
-
-
-def _out(level: int, *args: Any, fresh_line: bool = False, **kwargs: Any) -> None:
-    """
-    Print a message if the active verbosity is at least ``level``.
-
-    Takes the same arguments as print() after the level. ``fresh_line``
-    first ends a line left open by an earlier end=" " message, so detail
-    lines do not run into a progress line.
-    """
-    global _held_line_start, _line_open
-    end = kwargs.get("end", "\n")
-    if end is None:
-        end = "\n"
-    with _out_lock:
-        if _verbosity >= level:
-            if _held_line_start:
-                print(_held_line_start, end="")
-                _held_line_start = ""
-            elif fresh_line and _line_open:
-                print()
-            print(*args, **kwargs)
-            _line_open = not end.endswith("\n")
-        elif not end.endswith("\n"):
-            sep = kwargs.get("sep") or " "
-            _held_line_start += sep.join(str(a) for a in args) + end
-        else:
-            _held_line_start = ""
+# Output verbosity: every message this script prints goes through _out() with
+# one of the levels below (shared with ftd_api_cleanup.py, see common.py).
 
 
 def _out_result(result: Any) -> None:
@@ -222,15 +168,7 @@ class FTDAPIClient(FTDBaseClient):
     @staticmethod
     def _log_request_hook(response: Any, *args: Any, **kwargs: Any) -> None:
         """Response hook: print one line per API request at -v and above."""
-        if _verbosity < VERBOSE:
-            return
-        try:
-            method = response.request.method
-            seconds = response.elapsed.total_seconds()
-            line = f"      [HTTP] {method} {response.url} -> {response.status_code} ({seconds:.2f}s)"
-        except Exception:
-            return
-        _out(VERBOSE, line, fresh_line=True, flush=True)
+        out_request(response)
 
     def record_stat(self, key: str) -> None:
         """Thread-safe increment for statistics counters."""

@@ -1090,6 +1090,8 @@ python FortiGateToFTDTool/ftd_api_cleanup.py --host 192.168.1.1 -u admin --delet
 | `--validate-only` | Authenticate and probe endpoints without deleting anything |
 | `--json-report` | Write the cleanup summary to a JSON file |
 | `--workers` | Concurrent threads for object/route deletion (1-32, default: 6) |
+| `-q`, `--quiet` | Print only `[FAIL]` lines, phase headings and the summaries of what was deleted |
+| `-v`, `--verbose` | Print more detail: `-v` adds each API request, `-vv` also turns on debug output |
 | `--max-attempts` / `--base-backoff` / `--max-jitter` / `--delay` | Retry/backoff tuning (same defaults as the importer) |
 
 ### Cleanup Password Protection

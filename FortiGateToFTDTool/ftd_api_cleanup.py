@@ -46,6 +46,10 @@ from concurrency_utils import run_with_retry, run_indexed_thread_pool
 from platform_profiles import is_ftd_1000, is_ftd_3100
 from ftd_api_base import FTDBaseClient
 from flair import flair
+from common import (  # noqa: F401  (re-exported for callers and tests)
+    QUIET, NORMAL, VERBOSE, DEBUG, set_verbosity, get_verbosity,
+    out as _out, out_request,
+)
 
 # Disable SSL warnings for self-signed certificates
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -68,6 +72,8 @@ class FTDBulkDelete(FTDBaseClient):
             debug: Enable debug output
         """
         super().__init__(host, username, password, verify_ssl, debug)
+        # At -v, report every API request (method, URL, status, time taken).
+        self.session.hooks["response"].append(self._log_request_hook)
 
         # Track cumulative statistics across all deletion phases
         self.stats = {
@@ -83,6 +89,11 @@ class FTDBulkDelete(FTDBaseClient):
         # safety cap). compute_outcome treats a non-empty list as a failed
         # run even when the item counters show no failures.
         self.phase_failures: List[str] = []
+
+    @staticmethod
+    def _log_request_hook(response: Any, *args: Any, **kwargs: Any) -> None:
+        """Response hook: print one line per API request at -v and above."""
+        out_request(response)
 
     def record_phase_failure(self, label: str) -> None:
         """Record a phase that failed outright (e.g. listing failed)."""
@@ -134,7 +145,7 @@ class FTDBulkDelete(FTDBaseClient):
         # auto-refresh hook (FTDBaseClient._auto_refresh_hook), so no manual
         # token-refresh handling is needed here.
         try:
-            print(f"  Fetching from {endpoint}...")
+            _out(NORMAL, f"  Fetching from {endpoint}...")
 
             while True:
                 params = {"offset": offset, "limit": limit}
@@ -145,15 +156,15 @@ class FTDBulkDelete(FTDBaseClient):
                     items = data.get("items", [])
 
                     if self.debug:
-                        print(f"    Retrieved {len(items)} objects (offset: {offset})")
+                        _out(NORMAL, f"    Retrieved {len(items)} objects (offset: {offset})")
 
                     # Debug: Show first object
                     if self.debug and items and offset == 0:
-                        print("\n    [DEBUG] First object:")
-                        print(f"      Name: {items[0].get('name')}")
-                        print(f"      ID: {items[0].get('id')}")
-                        print(f"      Type: {items[0].get('type')}")
-                        print(f"      isSystemDefined: {items[0].get('isSystemDefined')}\n")
+                        _out(NORMAL, "\n    [DEBUG] First object:")
+                        _out(NORMAL, f"      Name: {items[0].get('name')}")
+                        _out(NORMAL, f"      ID: {items[0].get('id')}")
+                        _out(NORMAL, f"      Type: {items[0].get('type')}")
+                        _out(NORMAL, f"      isSystemDefined: {items[0].get('isSystemDefined')}\n")
 
                     if not items:
                         break
@@ -171,7 +182,7 @@ class FTDBulkDelete(FTDBaseClient):
                     # Safety limit - the listing is incomplete, so the phase
                     # must not be reported as a clean success.
                     if offset > 10000:
-                        print(f"    Warning: Stopped at {offset} objects (safety limit). "
+                        _out(NORMAL, f"    Warning: Stopped at {offset} objects (safety limit). "
                               "The object list is INCOMPLETE - remaining objects were "
                               "not fetched; this phase will be reported as failed/partial.")
                         self.record_phase_failure(
@@ -179,7 +190,7 @@ class FTDBulkDelete(FTDBaseClient):
                         )
                         break
                 else:
-                    print(f"    Warning: HTTP {response.status_code}")
+                    _out(NORMAL, f"    Warning: HTTP {response.status_code}")
                     if self.debug:
                         # Only print the parsed error description, never the
                         # raw body - FDM error replies can echo submitted form
@@ -187,16 +198,16 @@ class FTDBulkDelete(FTDBaseClient):
                         try:
                             err = response.json().get("error", {}).get("messages", [{}])[0].get("description", "")
                             if err:
-                                print(f"    Response: {err}")
+                                _out(NORMAL, f"    Response: {err}")
                         except (ValueError, TypeError, KeyError):
                             pass
                     return None
 
-            print(f"  Total retrieved: {len(all_items)} objects")
+            _out(NORMAL, f"  Total retrieved: {len(all_items)} objects")
             return all_items
 
         except requests.exceptions.RequestException as e:
-            print(f"  Error: {e}")
+            _out(QUIET, f"  Error: {e}")
             return None
 
     def delete_all_static_routes(self, dry_run: bool = False, max_workers: int = 1, max_attempts: int = 4, base_backoff: float = 0.3, max_jitter: float = 0.25) -> bool:
@@ -213,13 +224,13 @@ class FTDBulkDelete(FTDBaseClient):
         Returns:
             True if all deletions succeeded (or dry-run), False otherwise.
         """
-        print(f"\n{'='*60}")
-        print("Processing Static Routes")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Processing Static Routes")
+        _out(QUIET, f"{'='*60}")
 
         success, vr_id_or_error = self.get_default_virtual_router_id()
         if not success:
-            print(f"  {flair('validate', 'FAIL', 'virtual router lookup', vr_id_or_error)}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', 'virtual router lookup', vr_id_or_error)}")
             return False
 
         vr_id = vr_id_or_error
@@ -229,32 +240,32 @@ class FTDBulkDelete(FTDBaseClient):
         routes = self.get_all_objects(endpoint)
         if routes is None:
             # Listing failed - do NOT report "no routes found" + success
-            print(f"  {flair('validate', 'FAIL', 'static route listing', 'could not retrieve routes')}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', 'static route listing', 'could not retrieve routes')}")
             return False
         if not routes:
-            print("  No static routes found")
+            _out(NORMAL, "  No static routes found")
             return True
 
-        print(f"\n  Found {len(routes)} static routes")
+        _out(NORMAL, f"\n  Found {len(routes)} static routes")
 
         # Show what will be deleted
-        print("\n  Static routes to delete:")
+        _out(NORMAL, "\n  Static routes to delete:")
         for r in routes[:10]:
             name = r.get("name", "UNNAMED")
             rid = r.get("id", "")
-            print(f"    - {name} (id={rid})")
+            _out(NORMAL, f"    - {name} (id={rid})")
         if len(routes) > 10:
-            print(f"    . and {len(routes) - 10} more")
+            _out(NORMAL, f"    . and {len(routes) - 10} more")
 
         if dry_run:
-            print(f"\n  [DRY RUN] Would delete {len(routes)} static routes.")
+            _out(NORMAL, f"\n  [DRY RUN] Would delete {len(routes)} static routes.")
             for i, r in enumerate(routes, 1):
                 name = r.get("name", "UNNAMED")
-                print(f"  [{i}/{len(routes)}] Would delete: {name}")
-            print("\n  Summary: 0 deleted, 0 failed")
+                _out(NORMAL, f"  [{i}/{len(routes)}] Would delete: {name}")
+            _out(QUIET, "\n  Summary: 0 deleted, 0 failed")
             return True
 
-        print(f"\n  Deleting {len(routes)} static routes with up to {max_workers} workers.")
+        _out(NORMAL, f"\n  Deleting {len(routes)} static routes with up to {max_workers} workers.")
 
         max_workers = max(1, max_workers)
         print_lock = threading.Lock()
@@ -268,7 +279,7 @@ class FTDBulkDelete(FTDBaseClient):
 
             if not obj_id:
                 with print_lock:
-                    print(f"  [{idx+1}/{len(routes)}] {flair('delete', 'FAIL', name, 'missing id')}", flush=True)
+                    _out(QUIET, f"  [{idx+1}/{len(routes)}] {flair('delete', 'FAIL', name, 'missing id')}", flush=True)
                     counters["failed"] += 1
                 failure_flag[0] = True
                 return
@@ -281,12 +292,12 @@ class FTDBulkDelete(FTDBaseClient):
             )
             if ok:
                 with print_lock:
-                    print(f"  [{idx+1}/{len(routes)}] {flair('delete', 'OK', name)}", flush=True)
+                    _out(NORMAL, f"  [{idx+1}/{len(routes)}] {flair('delete', 'OK', name)}", flush=True)
                     counters["deleted"] += 1
                 return
 
             with print_lock:
-                print(f"  [{idx+1}/{len(routes)}] {flair('delete', 'FAIL', name, err)}", flush=True)
+                _out(QUIET, f"  [{idx+1}/{len(routes)}] {flair('delete', 'FAIL', name, err)}", flush=True)
                 counters["failed"] += 1
                 failed_objects.append((name, err))
             failure_flag[0] = True
@@ -299,14 +310,14 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["deleted"] += counters["deleted"]
         self.stats["failed"] += counters["failed"]
 
-        print(f"\n  Summary: {counters['deleted']} deleted, {counters['failed']} failed")
+        _out(QUIET, f"\n  Summary: {counters['deleted']} deleted, {counters['failed']} failed")
 
         if failed_objects:
-            print("\n  Failed routes:")
+            _out(QUIET, "\n  Failed routes:")
             for name, err in failed_objects[:10]:
-                print(f"    - {name}: {err}")
+                _out(QUIET, f"    - {name}: {err}")
             if len(failed_objects) > 10:
-                print(f"    ... and {len(failed_objects) - 10} more")
+                _out(QUIET, f"    ... and {len(failed_objects) - 10} more")
 
         return not failure_flag[0]
 
@@ -372,20 +383,20 @@ class FTDBulkDelete(FTDBaseClient):
         Returns:
             True if successful
         """
-        print(f"\n{'='*60}")
-        print(f"Processing {object_type}")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, f"Processing {object_type}")
+        _out(QUIET, f"{'='*60}")
         
         # Get ALL objects from FTD
         all_objects = self.get_all_objects(endpoint)
 
         if all_objects is None:
             # Listing failed - do NOT report "no objects found" + success
-            print(f"  {flair('validate', 'FAIL', f'{object_type} listing', 'could not retrieve objects')}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', f'{object_type} listing', 'could not retrieve objects')}")
             return False
 
         if not all_objects:
-            print(f"  No {object_type.lower()} found in FTD")
+            _out(NORMAL, f"  No {object_type.lower()} found in FTD")
             return True
         
         self.stats["total_found"] += len(all_objects)
@@ -397,36 +408,36 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["custom_objects"] += len(custom_objects)
         self.stats["system_objects"] += len(system_objects)
         
-        print(f"\n  Found {len(all_objects)} total objects:")
-        print(f"    - Custom objects: {len(custom_objects)} (will be deleted)")
-        print(f"    - System objects: {len(system_objects)} (protected)")
+        _out(NORMAL, f"\n  Found {len(all_objects)} total objects:")
+        _out(NORMAL, f"    - Custom objects: {len(custom_objects)} (will be deleted)")
+        _out(NORMAL, f"    - System objects: {len(system_objects)} (protected)")
         
         if not custom_objects:
-            print(f"\n  No custom {object_type.lower()} to delete")
+            _out(NORMAL, f"\n  No custom {object_type.lower()} to delete")
             return True
         
         # Show sample of what will be deleted
-        print("\n  Sample custom objects found:")
+        _out(NORMAL, "\n  Sample custom objects found:")
         for obj in custom_objects[:10]:
             name = obj.get('name', 'UNNAMED')
             obj_id = obj.get('id', 'NO_ID')
-            print(f"    - {name} (ID: {obj_id[:20]}...)")
+            _out(NORMAL, f"    - {name} (ID: {obj_id[:20]}...)")
         
         if len(custom_objects) > 10:
-            print(f"    ... and {len(custom_objects) - 10} more")
+            _out(NORMAL, f"    ... and {len(custom_objects) - 10} more")
         
         # Delete custom objects
         if dry_run:
-            print(f"\n  [DRY RUN] Would delete {len(custom_objects)} custom objects...")
+            _out(NORMAL, f"\n  [DRY RUN] Would delete {len(custom_objects)} custom objects...")
             for i, obj in enumerate(custom_objects, 1):
                 name = obj.get('name', 'UNNAMED')
-                print(f"  [{i}/{len(custom_objects)}] Would delete: {name}")
-            print("\n  Summary:")
-            print("    Deleted: 0")
-            print("    Failed: 0")
+                _out(NORMAL, f"  [{i}/{len(custom_objects)}] Would delete: {name}")
+            _out(QUIET, "\n  Summary:")
+            _out(QUIET, "    Deleted: 0")
+            _out(QUIET, "    Failed: 0")
             return True
 
-        print(f"\n  Deleting {len(custom_objects)} custom objects with up to {max_workers} workers...")
+        _out(NORMAL, f"\n  Deleting {len(custom_objects)} custom objects with up to {max_workers} workers...")
 
         max_workers = max(1, max_workers)
         print_lock = threading.Lock()
@@ -440,7 +451,7 @@ class FTDBulkDelete(FTDBaseClient):
 
             if not obj_id:
                 with print_lock:
-                    print(f"  [{idx+1}/{len(custom_objects)}] {flair('delete', 'FAIL', name, 'missing id')}", flush=True)
+                    _out(QUIET, f"  [{idx+1}/{len(custom_objects)}] {flair('delete', 'FAIL', name, 'missing id')}", flush=True)
                     counters["failed"] += 1
                 failure_flag[0] = True
                 return
@@ -455,12 +466,12 @@ class FTDBulkDelete(FTDBaseClient):
             if success:
                 with print_lock:
                     outcome = "SKIP" if error_msg == "already deleted" else "OK"
-                    print(f"  [{idx+1}/{len(custom_objects)}] {flair('delete', outcome, name)}", flush=True)
+                    _out(NORMAL, f"  [{idx+1}/{len(custom_objects)}] {flair('delete', outcome, name)}", flush=True)
                     counters["deleted"] += 1
                 return
 
             with print_lock:
-                print(f"  [{idx+1}/{len(custom_objects)}] {flair('delete', 'FAIL', name, error_msg)}", flush=True)
+                _out(QUIET, f"  [{idx+1}/{len(custom_objects)}] {flair('delete', 'FAIL', name, error_msg)}", flush=True)
                 counters["failed"] += 1
                 failed_objects.append((obj, error_msg))
             failure_flag[0] = True
@@ -475,7 +486,7 @@ class FTDBulkDelete(FTDBaseClient):
         if failed_objects and endpoint in ("/object/networkgroups", "/object/portgroups"):
             max_passes = 10
             for pass_num in range(1, max_passes + 1):
-                print(f"\n  Retry pass {pass_num}: {len(failed_objects)} group(s) "
+                _out(NORMAL, f"\n  Retry pass {pass_num}: {len(failed_objects)} group(s) "
                       "failed (possibly nested) - retrying...")
                 remaining = []
                 progressed = False
@@ -489,7 +500,7 @@ class FTDBulkDelete(FTDBaseClient):
                         max_jitter=max_jitter,
                     )
                     if ok:
-                        print(f"    {flair('delete', 'OK', name)}", flush=True)
+                        _out(NORMAL, f"    {flair('delete', 'OK', name)}", flush=True)
                         counters["deleted"] += 1
                         counters["failed"] -= 1
                         progressed = True
@@ -504,16 +515,16 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["deleted"] += counters["deleted"]
         self.stats["failed"] += counters["failed"]
 
-        print("\n  Summary:")
-        print(f"    Deleted: {counters['deleted']}")
-        print(f"    Failed: {counters['failed']}")
+        _out(QUIET, "\n  Summary:")
+        _out(QUIET, f"    Deleted: {counters['deleted']}")
+        _out(QUIET, f"    Failed: {counters['failed']}")
 
         if failed_objects:
-            print("\n  Failed objects:")
+            _out(QUIET, "\n  Failed objects:")
             for obj, error in failed_objects[:10]:
-                print(f"    - {obj.get('name', 'UNNAMED')}: {error}")
+                _out(QUIET, f"    - {obj.get('name', 'UNNAMED')}: {error}")
             if len(failed_objects) > 10:
-                print(f"    ... and {len(failed_objects) - 10} more")
+                _out(QUIET, f"    ... and {len(failed_objects) - 10} more")
 
         return not failure_flag[0]
     
@@ -721,20 +732,20 @@ class FTDBulkDelete(FTDBaseClient):
         Returns:
             True if successful
         """
-        print(f"\n{'='*60}")
-        print("Processing Physical Interfaces (Reset to Default)")
-        print(f"{'='*60}")
-        print("  Reset includes: name, description, IP, MTUâ†’1500, disabled")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Processing Physical Interfaces (Reset to Default)")
+        _out(QUIET, f"{'='*60}")
+        _out(NORMAL, "  Reset includes: name, description, IP, MTUâ†’1500, disabled")
         
         # Get all interfaces
         all_interfaces = self.get_all_objects("/devices/default/interfaces")
 
         if all_interfaces is None:
-            print(f"  {flair('validate', 'FAIL', 'interface listing', 'could not retrieve interfaces')}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', 'interface listing', 'could not retrieve interfaces')}")
             return False
 
         if not all_interfaces:
-            print("  No interfaces found")
+            _out(NORMAL, "  No interfaces found")
             return True
         
         # Filter to only physical interfaces that have been configured
@@ -754,27 +765,27 @@ class FTDBulkDelete(FTDBaseClient):
                     continue
                 configured_interfaces.append(intf)
         
-        print(f"\n  Found {len(all_interfaces)} total interfaces")
-        print(f"  Configured (non-default) interfaces: {len(configured_interfaces)}")
+        _out(NORMAL, f"\n  Found {len(all_interfaces)} total interfaces")
+        _out(NORMAL, f"  Configured (non-default) interfaces: {len(configured_interfaces)}")
         
         if not configured_interfaces:
-            print("  No configured interfaces to reset")
+            _out(NORMAL, "  No configured interfaces to reset")
             return True
         
         # Show what will be reset
-        print("\n  Interfaces to reset:")
+        _out(NORMAL, "\n  Interfaces to reset:")
         for intf in configured_interfaces[:10]:
             hardware = intf.get('hardwareName', 'Unknown')
             name = intf.get('name', '(unnamed)')
             mtu = intf.get('mtu', 1500)
             mtu_note = f" MTU:{mtu}" if mtu != 1500 else ""
-            print(f"    - {hardware}: {name}{mtu_note}")
+            _out(NORMAL, f"    - {hardware}: {name}{mtu_note}")
         
         if len(configured_interfaces) > 10:
-            print(f"    ... and {len(configured_interfaces) - 10} more")
+            _out(NORMAL, f"    ... and {len(configured_interfaces) - 10} more")
         
         # Reset interfaces
-        print(f"\n  {'[DRY RUN] Would reset' if dry_run else 'Resetting'} {len(configured_interfaces)} interfaces...")
+        _out(NORMAL, f"\n  {'[DRY RUN] Would reset' if dry_run else 'Resetting'} {len(configured_interfaces)} interfaces...")
         
         success_count = 0
         fail_count = 0
@@ -784,16 +795,16 @@ class FTDBulkDelete(FTDBaseClient):
             name = intf.get('name', '(unnamed)')
             
             if dry_run:
-                print(f"  [{i}/{len(configured_interfaces)}] Would reset: {hardware} ({name})")
+                _out(NORMAL, f"  [{i}/{len(configured_interfaces)}] Would reset: {hardware} ({name})")
                 success_count += 1
             else:
                 success, error_msg = self.reset_physical_interface(intf, dry_run)
                 subject = f"{hardware} ({name})"
                 if success:
-                    print(f"  [{i}/{len(configured_interfaces)}] {flair('update', 'OK', subject)}")
+                    _out(NORMAL, f"  [{i}/{len(configured_interfaces)}] {flair('update', 'OK', subject)}")
                     success_count += 1
                 else:
-                    print(f"  [{i}/{len(configured_interfaces)}] {flair('update', 'FAIL', subject, error_msg)}")
+                    _out(QUIET, f"  [{i}/{len(configured_interfaces)}] {flair('update', 'FAIL', subject, error_msg)}")
                     fail_count += 1
                 
                 time.sleep(delay)
@@ -803,9 +814,9 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["deleted"] += success_count
         self.stats["failed"] += fail_count
 
-        print("\n  Summary:")
-        print(f"    Reset: {success_count}")
-        print(f"    Failed: {fail_count}")
+        _out(QUIET, "\n  Summary:")
+        _out(QUIET, f"    Reset: {success_count}")
+        _out(QUIET, f"    Failed: {fail_count}")
 
         return fail_count == 0
     
@@ -823,7 +834,7 @@ class FTDBulkDelete(FTDBaseClient):
         """
         all_subinterfaces = []
 
-        print("  Scanning for subinterfaces...")
+        _out(NORMAL, "  Scanning for subinterfaces...")
 
         # Check under physical interfaces
         # GET /devices/default/interfaces
@@ -849,7 +860,7 @@ class FTDBulkDelete(FTDBaseClient):
                     all_subinterfaces.extend(subintfs)
 
                     if self.debug:
-                        print(f"    Found {len(subintfs)} subinterfaces under {intf_name}")
+                        _out(NORMAL, f"    Found {len(subintfs)} subinterfaces under {intf_name}")
 
         # Check under etherchannels
         # GET /devices/default/etherchannelinterfaces
@@ -873,7 +884,7 @@ class FTDBulkDelete(FTDBaseClient):
                     all_subinterfaces.extend(subintfs)
 
                     if self.debug:
-                        print(f"    Found {len(subintfs)} subinterfaces under {ec_name}")
+                        _out(NORMAL, f"    Found {len(subintfs)} subinterfaces under {ec_name}")
 
         return all_subinterfaces
     
@@ -933,45 +944,45 @@ class FTDBulkDelete(FTDBaseClient):
 
         Endpoint: DELETE /devices/default/interfaces/{parentId}/subinterfaces/{objId}
         """
-        print(f"\n{'='*60}")
-        print("Processing Subinterfaces")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Processing Subinterfaces")
+        _out(QUIET, f"{'='*60}")
 
         # Get all subinterfaces from all parent interfaces
         all_subinterfaces = self.get_all_subinterfaces()
 
         if all_subinterfaces is None:
-            print(f"  {flair('validate', 'FAIL', 'subinterface listing', 'could not retrieve subinterfaces')}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', 'subinterface listing', 'could not retrieve subinterfaces')}")
             return False
 
         if not all_subinterfaces:
-            print("  No subinterfaces found")
+            _out(NORMAL, "  No subinterfaces found")
             return True
 
-        print(f"\n  Found {len(all_subinterfaces)} subinterfaces total")
+        _out(NORMAL, f"\n  Found {len(all_subinterfaces)} subinterfaces total")
 
         # Show what will be deleted
-        print("\n  Subinterfaces to delete:")
+        _out(NORMAL, "\n  Subinterfaces to delete:")
         for intf in all_subinterfaces[:10]:
             name = intf.get('name', 'UNNAMED')
             hardware = intf.get('hardwareName', 'Unknown')
             vlan = intf.get('subIntfId', intf.get('vlanId', '?'))
             parent = intf.get('_parent_name', 'unknown')
-            print(f"    - {name} ({hardware} VLAN {vlan}) [parent: {parent}]")
+            _out(NORMAL, f"    - {name} ({hardware} VLAN {vlan}) [parent: {parent}]")
 
         if len(all_subinterfaces) > 10:
-            print(f"    ... and {len(all_subinterfaces) - 10} more")
+            _out(NORMAL, f"    ... and {len(all_subinterfaces) - 10} more")
 
         if dry_run:
-            print(f"\n  [DRY RUN] Would delete {len(all_subinterfaces)} subinterfaces.")
+            _out(NORMAL, f"\n  [DRY RUN] Would delete {len(all_subinterfaces)} subinterfaces.")
             for i, intf in enumerate(all_subinterfaces, 1):
                 name = intf.get('name', 'UNNAMED')
-                print(f"  [{i}/{len(all_subinterfaces)}] Would delete: {name}")
-            print("\n  Summary: 0 deleted, 0 failed")
+                _out(NORMAL, f"  [{i}/{len(all_subinterfaces)}] Would delete: {name}")
+            _out(QUIET, "\n  Summary: 0 deleted, 0 failed")
             return True
 
         max_workers = 1  # Force sequential - FTD API returns 423 with concurrent subinterface deletes
-        print(f"\n  Deleting {len(all_subinterfaces)} subinterfaces with up to {max_workers} workers.")
+        _out(NORMAL, f"\n  Deleting {len(all_subinterfaces)} subinterfaces with up to {max_workers} workers.")
 
         print_lock = threading.Lock()
         failure_flag = [False]
@@ -989,12 +1000,12 @@ class FTDBulkDelete(FTDBaseClient):
             )
             if ok:
                 with print_lock:
-                    print(f"  [{idx+1}/{len(all_subinterfaces)}] {flair('delete', 'OK', name)}", flush=True)
+                    _out(NORMAL, f"  [{idx+1}/{len(all_subinterfaces)}] {flair('delete', 'OK', name)}", flush=True)
                     counters["deleted"] += 1
                 return
 
             with print_lock:
-                print(f"  [{idx+1}/{len(all_subinterfaces)}] {flair('delete', 'FAIL', name, err)}", flush=True)
+                _out(QUIET, f"  [{idx+1}/{len(all_subinterfaces)}] {flair('delete', 'FAIL', name, err)}", flush=True)
                 counters["failed"] += 1
                 failed_objects.append((name, err))
             failure_flag[0] = True
@@ -1006,14 +1017,14 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["deleted"] += counters["deleted"]
         self.stats["failed"] += counters["failed"]
 
-        print(f"\n  Summary: {counters['deleted']} deleted, {counters['failed']} failed")
+        _out(QUIET, f"\n  Summary: {counters['deleted']} deleted, {counters['failed']} failed")
 
         if failed_objects:
-            print("\n  Failed subinterfaces:")
+            _out(QUIET, "\n  Failed subinterfaces:")
             for name, error in failed_objects[:10]:
-                print(f"    - {name}: {error}")
+                _out(QUIET, f"    - {name}: {error}")
             if len(failed_objects) > 10:
-                print(f"    ... and {len(failed_objects) - 10} more")
+                _out(QUIET, f"    ... and {len(failed_objects) - 10} more")
 
         return not failure_flag[0]
 
@@ -1075,7 +1086,7 @@ class FTDBulkDelete(FTDBaseClient):
             put_resp = self.session.put(url, json=obj_data, timeout=30)
             if put_resp.status_code in (200, 201, 204):
                 if self.debug:
-                    print(f"    [DEBUG] Disabled HA monitor on {obj_name}")
+                    _out(NORMAL, f"    [DEBUG] Disabled HA monitor on {obj_name}")
                 return True, ""
 
             # Extract meaningful error from the response body
@@ -1112,37 +1123,37 @@ class FTDBulkDelete(FTDBaseClient):
         NOTE: Subinterfaces on etherchannels must be deleted first.
         This method will attempt to remove member interfaces before deletion.
         """
-        print(f"\n{'='*60}")
-        print("Processing EtherChannels")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Processing EtherChannels")
+        _out(QUIET, f"{'='*60}")
         
         # Get all etherchannels
         all_etherchannels = self.get_all_objects("/devices/default/etherchannelinterfaces")
 
         if all_etherchannels is None:
-            print(f"  {flair('validate', 'FAIL', 'etherchannel listing', 'could not retrieve etherchannels')}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', 'etherchannel listing', 'could not retrieve etherchannels')}")
             return False
 
         if not all_etherchannels:
-            print("  No etherchannels found")
+            _out(NORMAL, "  No etherchannels found")
             return True
         
-        print(f"\n  Found {len(all_etherchannels)} etherchannels")
+        _out(NORMAL, f"\n  Found {len(all_etherchannels)} etherchannels")
         
         # Show what will be deleted
-        print("\n  EtherChannels to delete:")
+        _out(NORMAL, "\n  EtherChannels to delete:")
         for intf in all_etherchannels[:10]:
             name = intf.get('name', 'UNNAMED')
             hardware = intf.get('hardwareName', 'Unknown')
             members = intf.get('selectedInterfaces', [])
             member_count = len(members) if members else 0
-            print(f"    - {name} ({hardware}, {member_count} members)")
+            _out(NORMAL, f"    - {name} ({hardware}, {member_count} members)")
         
         if len(all_etherchannels) > 10:
-            print(f"    ... and {len(all_etherchannels) - 10} more")
+            _out(NORMAL, f"    ... and {len(all_etherchannels) - 10} more")
         
         # Delete etherchannels
-        print(f"\n  {'[DRY RUN] Would delete' if dry_run else 'Deleting'} {len(all_etherchannels)} etherchannels...")
+        _out(NORMAL, f"\n  {'[DRY RUN] Would delete' if dry_run else 'Deleting'} {len(all_etherchannels)} etherchannels...")
         
         success_count = 0
         fail_count = 0
@@ -1153,7 +1164,7 @@ class FTDBulkDelete(FTDBaseClient):
             hardware = intf.get('hardwareName', 'Unknown')
             
             if dry_run:
-                print(f"  [{i}/{len(all_etherchannels)}] Would delete: {name} ({hardware})")
+                _out(NORMAL, f"  [{i}/{len(all_etherchannels)}] Would delete: {name} ({hardware})")
                 success_count += 1
             else:
                 subject = f"{name} ({hardware})"
@@ -1163,7 +1174,7 @@ class FTDBulkDelete(FTDBaseClient):
                     "/devices/default/etherchannelinterfaces", obj_id, name  # pyright: ignore[reportArgumentType]
                 )
                 if not ha_ok:
-                    print(f"  [{i}/{len(all_etherchannels)}] {flair('delete', 'FAIL', subject, f'HA monitor still latched on: {ha_err}')}")
+                    _out(QUIET, f"  [{i}/{len(all_etherchannels)}] {flair('delete', 'FAIL', subject, f'HA monitor still latched on: {ha_err}')}")
                     fail_count += 1
                     time.sleep(delay)
                     continue
@@ -1176,7 +1187,7 @@ class FTDBulkDelete(FTDBaseClient):
                 # off) and retry the delete once.
                 if not success and self._is_ha_monitor_error(error_msg):
                     if self.debug:
-                        print(f"    [DEBUG] DELETE rejected for HA monitoring on {name}; forcing monitor off and retrying")
+                        _out(NORMAL, f"    [DEBUG] DELETE rejected for HA monitoring on {name}; forcing monitor off and retrying")
                     ha_ok, ha_err = self._disable_ha_monitor(
                         "/devices/default/etherchannelinterfaces", obj_id, name, force=True  # pyright: ignore[reportArgumentType]
                     )
@@ -1187,10 +1198,10 @@ class FTDBulkDelete(FTDBaseClient):
                         error_msg = f"{error_msg}; force-disable also failed: {ha_err}"
 
                 if success:
-                    print(f"  [{i}/{len(all_etherchannels)}] {flair('delete', 'OK', subject)}")
+                    _out(NORMAL, f"  [{i}/{len(all_etherchannels)}] {flair('delete', 'OK', subject)}")
                     success_count += 1
                 else:
-                    print(f"  [{i}/{len(all_etherchannels)}] {flair('delete', 'FAIL', subject, error_msg)}")
+                    _out(QUIET, f"  [{i}/{len(all_etherchannels)}] {flair('delete', 'FAIL', subject, error_msg)}")
                     fail_count += 1
 
                 time.sleep(delay)
@@ -1200,12 +1211,12 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["deleted"] += success_count
         self.stats["failed"] += fail_count
 
-        print(f"\n  Summary: {success_count} deleted, {fail_count} failed")
+        _out(QUIET, f"\n  Summary: {success_count} deleted, {fail_count} failed")
 
         if fail_count > 0:
-            print("\n  TIP: If etherchannels failed to delete, try:")
-            print("    1. Delete subinterfaces first: --delete-subinterfaces")
-            print("    2. Then delete etherchannels: --delete-etherchannels")
+            _out(QUIET, "\n  TIP: If etherchannels failed to delete, try:")
+            _out(QUIET, "    1. Delete subinterfaces first: --delete-subinterfaces")
+            _out(QUIET, "    2. Then delete etherchannels: --delete-etherchannels")
 
         return fail_count == 0
 
@@ -1216,37 +1227,37 @@ class FTDBulkDelete(FTDBaseClient):
         NOTE: Bridge groups may have member interfaces that need to be
         removed first.
         """
-        print(f"\n{'='*60}")
-        print("Processing Bridge Groups")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Processing Bridge Groups")
+        _out(QUIET, f"{'='*60}")
         
         # Get all bridge groups
         all_bridge_groups = self.get_all_objects("/devices/default/bridgegroupinterfaces")
 
         if all_bridge_groups is None:
-            print(f"  {flair('validate', 'FAIL', 'bridge group listing', 'could not retrieve bridge groups')}")
+            _out(QUIET, f"  {flair('validate', 'FAIL', 'bridge group listing', 'could not retrieve bridge groups')}")
             return False
 
         if not all_bridge_groups:
-            print("  No bridge groups found")
+            _out(NORMAL, "  No bridge groups found")
             return True
         
-        print(f"\n  Found {len(all_bridge_groups)} bridge groups")
+        _out(NORMAL, f"\n  Found {len(all_bridge_groups)} bridge groups")
         
         # Show what will be deleted
-        print("\n  Bridge groups to delete:")
+        _out(NORMAL, "\n  Bridge groups to delete:")
         for intf in all_bridge_groups[:10]:
             name = intf.get('name', 'UNNAMED')
             bvi_id = intf.get('bridgeGroupId', '?')
             members = intf.get('selectedInterfaces', [])
             member_count = len(members) if members else 0
-            print(f"    - {name} (BVI{bvi_id}, {member_count} members)")
+            _out(NORMAL, f"    - {name} (BVI{bvi_id}, {member_count} members)")
         
         if len(all_bridge_groups) > 10:
-            print(f"    ... and {len(all_bridge_groups) - 10} more")
+            _out(NORMAL, f"    ... and {len(all_bridge_groups) - 10} more")
         
         # Delete bridge groups
-        print(f"\n  {'[DRY RUN] Would delete' if dry_run else 'Deleting'} {len(all_bridge_groups)} bridge groups...")
+        _out(NORMAL, f"\n  {'[DRY RUN] Would delete' if dry_run else 'Deleting'} {len(all_bridge_groups)} bridge groups...")
         
         success_count = 0
         fail_count = 0
@@ -1256,7 +1267,7 @@ class FTDBulkDelete(FTDBaseClient):
             obj_id = intf.get('id')
             
             if dry_run:
-                print(f"  [{i}/{len(all_bridge_groups)}] Would delete: {name}")
+                _out(NORMAL, f"  [{i}/{len(all_bridge_groups)}] Would delete: {name}")
                 success_count += 1
             else:
                 # --- Disable HA monitoring so the DELETE is allowed -----------
@@ -1264,7 +1275,7 @@ class FTDBulkDelete(FTDBaseClient):
                     "/devices/default/bridgegroupinterfaces", obj_id, name  # pyright: ignore[reportArgumentType]
                 )
                 if not ha_ok:
-                    print(f"  [{i}/{len(all_bridge_groups)}] {flair('delete', 'FAIL', name, f'HA monitor still latched on: {ha_err}')}")
+                    _out(QUIET, f"  [{i}/{len(all_bridge_groups)}] {flair('delete', 'FAIL', name, f'HA monitor still latched on: {ha_err}')}")
                     fail_count += 1
                     time.sleep(delay)
                     continue
@@ -1285,10 +1296,10 @@ class FTDBulkDelete(FTDBaseClient):
                         error_msg = f"{error_msg}; force-disable also failed: {ha_err}"
 
                 if success:
-                    print(f"  [{i}/{len(all_bridge_groups)}] {flair('delete', 'OK', name)}")
+                    _out(NORMAL, f"  [{i}/{len(all_bridge_groups)}] {flair('delete', 'OK', name)}")
                     success_count += 1
                 else:
-                    print(f"  [{i}/{len(all_bridge_groups)}] {flair('delete', 'FAIL', name, error_msg)}")
+                    _out(QUIET, f"  [{i}/{len(all_bridge_groups)}] {flair('delete', 'FAIL', name, error_msg)}")
                     fail_count += 1
 
                 time.sleep(delay)
@@ -1298,14 +1309,14 @@ class FTDBulkDelete(FTDBaseClient):
         self.stats["deleted"] += success_count
         self.stats["failed"] += fail_count
 
-        print(f"\n  Summary: {success_count} deleted, {fail_count} failed")
+        _out(QUIET, f"\n  Summary: {success_count} deleted, {fail_count} failed")
         return fail_count == 0
 
     def deploy_changes(self) -> bool:
         """Deploy pending changes and poll the task until completion."""
-        print(f"\n{'='*60}")
-        print("Deploying configuration changes...")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "Deploying configuration changes...")
+        _out(QUIET, f"{'='*60}")
 
         endpoint = f"{self.base_url}/operational/deploy"
 
@@ -1313,17 +1324,17 @@ class FTDBulkDelete(FTDBaseClient):
             response = self.session.post(endpoint, json={}, timeout=30)
 
             if response.status_code in [200, 201, 202]:
-                print(flair("deploy", "OK", "configuration changes initiated"))
-                print("  (Deployment may take several minutes)")
+                _out(NORMAL, flair("deploy", "OK", "configuration changes initiated"))
+                _out(NORMAL, "  (Deployment may take several minutes)")
                 # Poll the deployment task until it finishes (shared poller
                 # in FTDBaseClient).
                 return self.start_and_wait_deployment(response)
             else:
-                print(flair("deploy", "FAIL", "configuration changes", f"HTTP {response.status_code}"))
+                _out(QUIET, flair("deploy", "FAIL", "configuration changes", f"HTTP {response.status_code}"))
                 return False
 
         except requests.exceptions.RequestException as e:
-            print(flair("deploy", "FAIL", "configuration changes", str(e)))
+            _out(QUIET, flair("deploy", "FAIL", "configuration changes", str(e)))
             return False
 
 
@@ -1380,6 +1391,11 @@ Examples:
                              'disabled by default; use --verify-ssl to enable it')
     parser.add_argument('--dry-run', action='store_true', help='Preview without deleting')
     parser.add_argument('--deploy', action='store_true', help='Deploy after deletion')
+    verbosity_group = parser.add_mutually_exclusive_group()
+    verbosity_group.add_argument('-q', '--quiet', action='store_true',
+                                 help='Print only [FAIL] lines, phase headings and the summaries of what was deleted')
+    verbosity_group.add_argument('-v', '--verbose', action='count', default=0,
+                                 help='Print more detail: -v adds each API request, -vv also turns on debug output')
     parser.add_argument('--debug', action='store_true', help='Enable debug output')
     parser.add_argument('--yes', action='store_true', help='Skip confirmation')
     def _positive_int(value: str) -> int:
@@ -1437,25 +1453,31 @@ Examples:
     if not args.password:
         args.password = getpass.getpass(f"Enter password for {args.username}: ")
     
+    # Output level for this run (reset every call: the GUI calls main() repeatedly)
+    if args.quiet:
+        set_verbosity(QUIET)
+    else:
+        set_verbosity(min(args.verbose, DEBUG))
+
     # Safety confirmation
     if not args.dry_run and not args.yes:
-        print("\n" + "="*60)
-        print("  FINAL WARNING ")
-        print("="*60)
-        print("\nThis will DELETE ALL CUSTOM OBJECTS of the selected types!")
-        print("This does NOT check import files - it deletes EVERYTHING it finds.")
-        print("\nOnly system-defined objects will be preserved.")
-        print("\nHave you backed up your FTD? (yes/no): ", end="")
+        _out(QUIET, "\n" + "="*60)
+        _out(QUIET, "  FINAL WARNING ")
+        _out(QUIET, "="*60)
+        _out(QUIET, "\nThis will DELETE ALL CUSTOM OBJECTS of the selected types!")
+        _out(QUIET, "This does NOT check import files - it deletes EVERYTHING it finds.")
+        _out(QUIET, "\nOnly system-defined objects will be preserved.")
+        _out(QUIET, "\nHave you backed up your FTD? (yes/no): ", end="")
         
         backup = input().strip().lower()
         if backup != 'yes':
-            print("\n[ERROR] Please backup first!")
+            _out(QUIET, "\n[ERROR] Please backup first!")
             return 1
         
-        print("\nType 'DELETE ALL' to confirm: ", end="")
+        _out(QUIET, "\nType 'DELETE ALL' to confirm: ", end="")
         confirm = input().strip()
         if confirm != 'DELETE ALL':
-            print("\n[ERROR] Cancelled")
+            _out(QUIET, "\n[ERROR] Cancelled")
             return 1
     
     meta = {}
@@ -1474,7 +1496,7 @@ Examples:
 
 
     if args.skip_verify:
-        print("[DEPRECATED] --skip-verify is ignored: SSL verification is "
+        _out(NORMAL, "[DEPRECATED] --skip-verify is ignored: SSL verification is "
               "already disabled by default. Use --verify-ssl to enable it.")
 
     # Create client
@@ -1483,13 +1505,13 @@ Examples:
         username=args.username,
         password=args.password,
         verify_ssl=args.verify_ssl,
-        debug=args.debug
+        debug=args.debug or args.verbose >= DEBUG
     )
     
     # Set appliance model on client for platform-specific behavior
     client.appliance_model = args.appliance_model
     if client.appliance_model and client.appliance_model != "generic":
-        print(f"[INFO] Target firewall model: {client.appliance_model}")
+        _out(NORMAL, f"[INFO] Target firewall model: {client.appliance_model}")
     
     # Authenticate
     if not client.authenticate():
@@ -1501,9 +1523,9 @@ Examples:
         return 0 if ok else 1
 
     mode = "DRY RUN" if args.dry_run else "DELETE"
-    print(f"\n{'='*60}")
-    print(f"BULK DELETE MODE: {mode}")
-    print(f"{'='*60}")
+    _out(QUIET, f"\n{'='*60}")
+    _out(QUIET, f"BULK DELETE MODE: {mode}")
+    _out(QUIET, f"{'='*60}")
 
     # Track per-phase timings for performance comparisons
     phase_timings = []
@@ -1682,9 +1704,9 @@ Examples:
         )
 
     if phase_timings:
-        print(f"\n{'='*60}")
-        print("TIMING SUMMARY (seconds)")
-        print(f"{'='*60}")
+        _out(QUIET, f"\n{'='*60}")
+        _out(QUIET, "TIMING SUMMARY (seconds)")
+        _out(QUIET, f"{'='*60}")
         total_seconds = 0.0
         for entry in phase_timings:
             total_seconds += entry["seconds"]
@@ -1692,9 +1714,9 @@ Examples:
             detail = ""
             if status == "PARTIAL":
                 detail = f"  ({entry['ok_count']} ok, {entry['failed_count']} failed)"
-            print(f"{entry['label']:<35}{entry['seconds']:.2f}s [{status}]{detail}")
-        print("-"*60)
-        print(f"{'Total':<35}{total_seconds:.2f}s")
+            _out(QUIET, f"{entry['label']:<35}{entry['seconds']:.2f}s [{status}]{detail}")
+        _out(QUIET, "-"*60)
+        _out(QUIET, f"{'Total':<35}{total_seconds:.2f}s")
     else:
         total_seconds = 0.0
 
@@ -1740,20 +1762,20 @@ Examples:
             "outcome": outcome,
         }
         if FTDBulkDelete.write_json_report(args.json_report, report_payload):
-            print(flair("report", "OK", args.json_report))
+            _out(NORMAL, flair("report", "OK", args.json_report))
         else:
-            print(flair("report", "FAIL", args.json_report))
+            _out(QUIET, flair("report", "FAIL", args.json_report))
 
-    print(f"\n{'='*60}")
+    _out(QUIET, f"\n{'='*60}")
     if args.dry_run:
-        print("DRY RUN COMPLETE - No changes made")
-        print("Remove --dry-run to actually delete")
+        _out(QUIET, "DRY RUN COMPLETE - No changes made")
+        _out(QUIET, "Remove --dry-run to actually delete")
     else:
-        print("DELETION COMPLETE")
+        _out(QUIET, "DELETION COMPLETE")
         if not args.deploy:
-            print("Changes pending - deploy manually or use --deploy")
-    print(f"Outcome: {outcome} (exit code {exit_code})")
-    print(f"{'='*60}")
+            _out(QUIET, "Changes pending - deploy manually or use --deploy")
+    _out(QUIET, f"Outcome: {outcome} (exit code {exit_code})")
+    _out(QUIET, f"{'='*60}")
 
     return exit_code
 

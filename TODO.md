@@ -91,6 +91,7 @@ This checklist tracks technical debt, performance hardening, and usability impro
     - Fixed `import_access_rules` `[Success!]` -> `[OK]`.
     - Fixed `authenticate()` `FAIL` -> `[FAIL]` with brackets.
     - Added `-q/--quiet` and repeatable `-v/--verbose` to the importer; all of its output goes through one level-aware helper (default output unchanged).
+    - Added the same `-q/--quiet` and `-v/--verbose` options to the FTD cleanup script; the level helper now lives in `FortiGateToFTDTool/common.py` and both scripts share it. Quiet keeps every `[FAIL]` line and each "deleted / failed" summary.
   - Acceptance:
     - Consistent message format across importer/cleanup
     - Machine-readable summary output option
