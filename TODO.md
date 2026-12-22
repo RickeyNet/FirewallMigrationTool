@@ -78,7 +78,7 @@ This checklist tracks technical debt, performance hardening, and usability impro
     - Importer and cleanup use shared constants/helpers
   - Benefit: Fewer drift bugs when tweaking platform behavior.
 
-- [~] Standardize operator UX/logging
+- [x] Standardize operator UX/logging
   - Scope:
     - Normalize statuses to `OK | SKIP | FAIL`
     - Ensure threaded progress output flushes consistently
@@ -90,8 +90,7 @@ This checklist tracks technical debt, performance hardening, and usability impro
     - Added `--json-report` to both importer and cleanup CLIs with machine-readable summaries.
     - Fixed `import_access_rules` `[Success!]` -> `[OK]`.
     - Fixed `authenticate()` `FAIL` -> `[FAIL]` with brackets.
-  - Remaining:
-    - Add configurable `--verbose` levels and gate non-essential output by verbosity.
+    - Added `-q/--quiet` and repeatable `-v/--verbose` to the importer; all of its output goes through one level-aware helper (default output unchanged).
   - Acceptance:
     - Consistent message format across importer/cleanup
     - Machine-readable summary output option

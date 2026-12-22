@@ -547,6 +547,8 @@ python FortiGateToFTDTool/ftd_api_importer.py --host 192.168.1.1 -u admin --depl
 | `--deploy`        | Deploy changes after import                                  |
 | `--skip-verify`   | Skip SSL certificate verification (default: true)            |
 | `--debug`         | Show API request/response payloads                           |
+| `-q`, `--quiet`   | Print only `[FAIL]` lines, phase headings and the final summary |
+| `-v`, `--verbose` | Print more detail: `-v` adds each API request and each item's result, `-vv` also turns on debug output |
 | `--workers`       | Max concurrent threads for address/service imports (1-32, default: 6) |
 | `--json-report`   | Write a run summary to a JSON file                           |
 | `--validate-only` | Authenticate and probe endpoints without importing           |
