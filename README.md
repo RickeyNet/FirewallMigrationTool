@@ -174,6 +174,14 @@ python -m pre_commit install
 
 `requirements-dev.txt` also installs `requirements-lock.txt`, which pins the runtime libraries to exact versions so every `.exe` build bundles the same ones. `requirements.txt` keeps minimum versions for running from source.
 
+If the second command stops with ``Cowardly refusing to install hooks with `core.hooksPath` set``, your Git is set up to use one shared hooks folder for every repository. Leave that setting as it is and install with this command instead (Bash or PowerShell), which puts the checks in this repository's own `.git/hooks`:
+
+```bash
+git -c core.hooksPath= -c alias.hooks-on='!python -m pre_commit install' hooks-on
+```
+
+The checks then run on commit only if the shared `pre-commit` hook passes control on to the repository's own `.git/hooks/pre-commit`. If it does not, run the checks by hand before each commit with the command below.
+
 Each commit then runs `ruff check` (rules in `pyproject.toml`) and the test suite (`python -m pytest -q`). To run both by hand without committing:
 
 ```bash

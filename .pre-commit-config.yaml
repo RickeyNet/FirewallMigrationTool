@@ -1,6 +1,7 @@
 # Checks that run before each commit. One-time setup (see README, "Development setup"):
 #   pip install -r requirements-dev.txt
 #   python -m pre_commit install
+# If Git has a global core.hooksPath that install is refused: the README has the command to use.
 repos:
   # Lint with the rules in pyproject.toml ([tool.ruff]).
   # Keep rev in step with the ruff version pinned in requirements-dev.txt.
