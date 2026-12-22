@@ -1,0 +1,14 @@
+# Weekly pull requests that raise outdated dependencies.
+version: 2
+updates:
+  # requirements.txt and requirements-dev.txt in the repo root.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Action versions used by the workflows in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

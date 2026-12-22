@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 GUI_FILE = ROOT / "gui_app.py"
 PROFILES_FILE = ROOT / "build_profiles.json"
+REQUIREMENTS_FILE = ROOT / "requirements-dev.txt"
 RUNTIME_PROFILE_NAME = "build_profile_runtime.json"
 CLEANUP_HIDDEN_IMPORTS = frozenset({
     "ftd_api_cleanup",
@@ -169,15 +170,26 @@ def write_version_info(version: str, profile: dict) -> Path:
     return path
 
 
-def install_build_dependencies() -> None:
-    print("[1/3] Installing build dependencies...")
+def install_build_dependencies() -> int:
+    """Install the build dependencies; return pip's exit code (0 on success).
+
+    pip's own output goes straight to the console so a failure is visible.
+    """
+    print(f"[1/3] Installing build dependencies from {REQUIREMENTS_FILE.name}...")
+    if not REQUIREMENTS_FILE.is_file():
+        print(f"[ERROR] Missing requirements file: {REQUIREMENTS_FILE}")
+        return 1
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "pyyaml", "requests", "urllib3", "pyinstaller"],
+        [sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)],
         cwd=ROOT,
         check=False,
     )
     if result.returncode:
-        print("[WARN] pip install returned a non-zero exit code; continuing to PyInstaller.")
+        print(
+            f"[ERROR] pip install failed (exit code {result.returncode}). "
+            "See the pip output above. Build stopped."
+        )
+    return result.returncode
 
 
 def build_command(profile: dict, version: str, runtime_profile: Path, version_info: Path) -> list[str]:
@@ -283,7 +295,9 @@ def main() -> int:
             original_gui = patch_app_version(version)
 
         if not args.skip_pip and not args.dry_run:
-            install_build_dependencies()
+            pip_status = install_build_dependencies()
+            if pip_status:
+                return pip_status
 
         print("[2/3] Writing runtime profile and version metadata...")
         runtime_profile = write_runtime_profile(args.profile, profile)
