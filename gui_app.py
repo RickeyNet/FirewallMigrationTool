@@ -928,6 +928,7 @@ SELECTIVE_IMPORT_OPTIONS: Dict[str, List[Tuple[str, str, str]]] = {
         ("service-objects", "Service Objects", "--only-service-objects"),
         ("service-groups", "Service Groups", "--only-service-groups"),
         ("routes", "Static Routes", "--only-routes"),
+        ("nat-rules", "NAT Rules", "--only-nat-rules"),
         ("rules", "Access Rules", "--only-rules"),
     ],
     "Palo Alto PAN-OS": [],
@@ -4375,6 +4376,9 @@ class App(tk.Tk):
         put(" - groups of service objects\n", "bullet")
         put("\u2022  Static Routes", "bullet")
         put(" - IPv4 static route entries\n", "bullet")
+        put("\u2022  NAT Rules", "bullet")
+        put(" - address and port translation rules, when the conversion "
+            "wrote any\n", "bullet")
         put("\u2022  Access Rules", "bullet")
         put(" - firewall policy / access control rules\n\n", "bullet")
 

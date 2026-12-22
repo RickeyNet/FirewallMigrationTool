@@ -48,8 +48,11 @@ def test_ftd_list_is_the_ftd_importers_selective_flags():
         "Physical Interfaces", "EtherChannels", "Subinterfaces",
         "Bridge Groups", "Security Zones", "Address Objects",
         "Address Groups", "Service Objects", "Service Groups",
-        "Static Routes", "Access Rules",
+        "Static Routes", "NAT Rules", "Access Rules",
     ]
+    # NAT rules are imported just before the access rules.
+    flags = [flag for _k, _l, flag in options]
+    assert flags[-2:] == ["--only-nat-rules", "--only-rules"]
     # Every checkbox maps to a real flag, and no importer flag lacks a checkbox.
     assert {flag for _k, _l, flag in options} == _selective_flags(FTD_IMPORTER)
 

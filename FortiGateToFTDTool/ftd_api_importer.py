@@ -21,9 +21,10 @@ WHAT THIS SCRIPT DOES:
     4. Imports port objects
     5. Imports port groups
     6. Imports static routes
-    7. Imports access rules
-    8. Deploys the configuration changes
-    9. Provides detailed progress and error reporting
+    7. Imports NAT rules (object NAT, then manual NAT)
+    8. Imports access rules
+    9. Deploys the configuration changes
+    10. Provides detailed progress and error reporting
 
 HOW TO RUN:
     python ftd_api_importer.py --host 192.168.1.1 --username admin --password YourPassword
@@ -42,6 +43,7 @@ import argparse
 import sys
 import time
 import getpass
+import os
 import urllib3
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
@@ -107,6 +109,7 @@ class FTDAPIClient(FTDBaseClient):
         self._bridge_group_cache = {}            # BVI/BridgeGroup name -> {id: xxx, .}  (NO hardwareName)
         self._network_object_cache = {}          # object_name -> {id: xxx, .}
         self._caches_populated = False
+        self._nat_container_ids: Dict[str, str] = {}   # "object" / "manual" -> container id
 
 
         # Track individual failed items for the failure summary report
@@ -144,6 +147,10 @@ class FTDAPIClient(FTDBaseClient):
             "routes_updated": 0,
             "routes_failed": 0,
             "routes_skipped": 0,
+            "nat_rules_created": 0,
+            "nat_rules_updated": 0,
+            "nat_rules_failed": 0,
+            "nat_rules_skipped": 0,
             "rules_created": 0,
             "rules_updated": 0,
             "rules_failed": 0,
@@ -713,6 +720,7 @@ class FTDAPIClient(FTDBaseClient):
         self._etherchannel_cache.clear()
         self._bridge_group_cache.clear()
         self._network_object_cache.clear()
+        self._nat_container_ids.clear()
         self._caches_populated = False
 
     def create_network_object(self, obj: Dict, track_stats: bool = True) -> Tuple[bool, Optional[str]]:
@@ -910,6 +918,196 @@ class FTDAPIClient(FTDBaseClient):
         endpoint = f"{self.base_url}/devices/default/routing/virtualrouters/{vr_id}/staticrouteentries"
         return self._create_api_object(endpoint, cast(Dict[str, Any], resolved_route), "routes")
     
+    # ------------------------------------------------------------------
+    # NAT rules (docs/design/nat-conversion.md, sections 5 and 9.1)
+    # ------------------------------------------------------------------
+    # kind -> (container list path, rule collection name, rule "type")
+    _NAT_KINDS = {
+        "object": ("/policy/objectnatpolicies", "objectnatrules", "objectnatrule"),
+        "manual": ("/policy/manualnatpolicies", "manualnatrules", "manualnatrule"),
+    }
+    # Reference fields of a NAT rule payload, by what they point at.
+    _NAT_INTERFACE_FIELDS = ("sourceInterface", "destinationInterface")
+    _NAT_NETWORK_FIELDS = (
+        "originalNetwork", "translatedNetwork",
+        "originalSource", "translatedSource",
+        "originalDestination", "translatedDestination",
+    )
+    _NAT_PORT_FIELDS = (
+        "originalPort", "translatedPort",
+        "originalSourcePort", "translatedSourcePort",
+        "originalDestinationPort", "translatedDestinationPort",
+    )
+    _NAT_PORT_ENDPOINTS = {
+        "tcpportobject": "/object/tcpports",
+        "udpportobject": "/object/udpports",
+    }
+
+    def get_nat_container_id(self, kind: str) -> Tuple[bool, str]:
+        """
+        Return the id of the NAT rule container new rules are posted to.
+
+        The id is read from the device (never hard-coded) and cached.
+
+        NOT VERIFIED ON A DEVICE: Cisco's API reference does not give the
+        names or the number of the manual NAT containers. A "before auto NAT"
+        and an "after auto NAT" container are expected; source NAT rules
+        belong in the after-auto one so a host with a static NAT keeps its
+        own address outbound. Until a device's API Explorer has been checked,
+        the after-auto container is recognised by "after" in its name, with
+        the last container listed as the fallback.
+
+        Args:
+            kind: "object" or "manual"
+
+        Returns:
+            Tuple of (success: bool, container id or error message)
+        """
+        cached = self._nat_container_ids.get(kind)
+        if cached:
+            return True, cached
+
+        list_path = self._NAT_KINDS[kind][0]
+        ok, items = self.get_paged_items(f"{self.base_url}{list_path}")
+        if not ok or not isinstance(items, list):
+            return False, f"Could not list {kind} NAT containers: {items}"
+        containers = [c for c in items if isinstance(c, dict) and c.get("id")]
+        if not containers:
+            return False, f"No {kind} NAT container found on the device"
+
+        chosen = containers[0]
+        if kind == "manual":
+            if len(containers) == 1:
+                _out(QUIET, "  Warning: the device has a single manual NAT container; "
+                            "source NAT rules are evaluated before object NAT rules")
+            else:
+                after = [c for c in containers if "after" in str(c.get("name", "")).lower()]
+                chosen = after[0] if after else containers[-1]
+
+        self._nat_container_ids[kind] = str(chosen["id"])
+        return True, self._nat_container_ids[kind]
+
+    @staticmethod
+    def _nat_reference(obj: Dict[str, Any], ref_type: Optional[str] = None) -> Dict[str, Any]:
+        """Minimal reference (id, version, name, type) to an existing FDM object."""
+        return {
+            "version": obj.get("version"),
+            "name": obj.get("name"),
+            "id": obj.get("id"),
+            "type": ref_type or obj.get("type"),
+        }
+
+    def _resolve_nat_network(self, ref: Dict[str, Any]) -> Tuple[bool, Union[Dict[str, Any], str]]:
+        """Resolve a network object / network group reference of a NAT rule."""
+        name = str(ref.get("name") or "")
+        if ref.get("type") == "networkobjectgroup":
+            found, obj = self.find_object_by_name(f"{self.base_url}/object/networkgroups", name)
+            label = "network group"
+        else:
+            found, obj = self.get_network_object_by_name(name)
+            label = "network object"
+        if found and isinstance(obj, dict) and obj.get("id"):
+            return True, self._nat_reference(obj, str(ref.get("type") or "networkobject"))
+        return False, f"Could not resolve {label}: {name}"
+
+    def resolve_nat_references(self, rule: Dict) -> Tuple[bool, Union[Dict[str, Any], str]]:
+        """
+        Resolve all object references in a NAT rule to include IDs and versions.
+
+        The converter writes references as ``{"name": ..., "type": ...}``; the
+        API requires id and version too. An unresolved reference fails this
+        rule only.
+
+        Args:
+            rule: objectnatrule / manualnatrule payload with minimal references
+
+        Returns:
+            Tuple of (success: bool, resolved rule dict or error message)
+        """
+        resolved = dict(rule)
+
+        for field in self._NAT_INTERFACE_FIELDS:
+            ref = rule.get(field)
+            if not isinstance(ref, dict):
+                continue
+            hardware_name = ref.get("hardwareName")
+            if hardware_name:
+                found, intf = self.get_interface_by_hardware_name(str(hardware_name))
+                shown = hardware_name
+            else:
+                shown = ref.get("name")
+                found, intf = self.get_interface_by_name(str(shown or ""), iface_type=ref.get("type"))
+            if not (found and isinstance(intf, dict) and intf.get("id")):
+                return False, f"Could not resolve interface: {shown}"
+            intf_ref = self._nat_reference(intf)
+            if intf.get("hardwareName"):
+                intf_ref["hardwareName"] = intf.get("hardwareName")
+            resolved[field] = intf_ref
+
+        for field in self._NAT_NETWORK_FIELDS:
+            ref = rule.get(field)
+            if not isinstance(ref, dict):
+                continue
+            found, net_ref = self._resolve_nat_network(ref)
+            if not found:
+                return False, str(net_ref)
+            resolved[field] = net_ref
+
+        for field in self._NAT_PORT_FIELDS:
+            ref = rule.get(field)
+            if not isinstance(ref, dict):
+                continue
+            port_path = self._NAT_PORT_ENDPOINTS.get(str(ref.get("type")))
+            if not port_path:
+                return False, f"Unsupported port object type for {field}: {ref.get('type')}"
+            name = str(ref.get("name") or "")
+            found, port = self.find_object_by_name(f"{self.base_url}{port_path}", name)
+            if not (found and isinstance(port, dict) and port.get("id")):
+                return False, f"Could not resolve port object: {name}"
+            resolved[field] = self._nat_reference(port, str(ref.get("type")))
+
+        pat_options = rule.get("patOptions")
+        if isinstance(pat_options, dict) and isinstance(pat_options.get("patPoolAddress"), dict):
+            found, net_ref = self._resolve_nat_network(pat_options["patPoolAddress"])
+            if not found:
+                return False, str(net_ref)
+            resolved["patOptions"] = dict(pat_options, patPoolAddress=net_ref)
+
+        return True, resolved
+
+    def create_nat_rule(self, rule: Dict, kind: str) -> Tuple[bool, Optional[str]]:
+        """
+        Create one NAT rule in its container on the FTD.
+
+        Args:
+            rule: objectnatrule / manualnatrule payload (minimal references)
+            kind: "object" or "manual"
+
+        Returns:
+            Tuple of (success: bool, object_id: str or error message)
+        """
+        success, container_id = self.get_nat_container_id(kind)
+        if not success:
+            self.record_stat("nat_rules_failed")
+            return False, container_id
+
+        success, resolved_rule = self.resolve_nat_references(rule)
+        if not success:
+            self.record_stat("nat_rules_failed")
+            return False, f"Failed to resolve references: {resolved_rule}"
+
+        list_path, collection, _rule_type = self._NAT_KINDS[kind]
+        endpoint = f"{self.base_url}{list_path}/{container_id}/{collection}"
+        return self._create_api_object(endpoint, cast(Dict[str, Any], resolved_rule), "nat_rules")
+
+    def create_object_nat_rule(self, rule: Dict) -> Tuple[bool, Optional[str]]:
+        """Create an object (auto) NAT rule: static VIPs and port forwards."""
+        return self.create_nat_rule(rule, "object")
+
+    def create_manual_nat_rule(self, rule: Dict) -> Tuple[bool, Optional[str]]:
+        """Create a manual NAT rule: source NAT from policies."""
+        return self.create_nat_rule(rule, "manual")
+
     def create_access_rule(self, rule: Dict) -> Tuple[bool, Optional[str]]:
         """
         Create an access rule (firewall policy) in FTD.
@@ -1984,6 +2182,11 @@ class FTDAPIClient(FTDBaseClient):
         _out(QUIET, f"  Updated: {self.stats['routes_updated']}")
         _out(QUIET, f"  Skipped: {self.stats['routes_skipped']} (already exist)")
         _out(QUIET, f"  Failed:  {self.stats['routes_failed']}")
+        _out(QUIET, "\nNAT Rules:")
+        _out(QUIET, f"  Created: {self.stats['nat_rules_created']}")
+        _out(QUIET, f"  Updated: {self.stats['nat_rules_updated']}")
+        _out(QUIET, f"  Skipped: {self.stats['nat_rules_skipped']} (already exist)")
+        _out(QUIET, f"  Failed:  {self.stats['nat_rules_failed']}")
         _out(QUIET, "\nAccess Rules:")
         _out(QUIET, f"  Created: {self.stats['rules_created']}")
         _out(QUIET, f"  Updated: {self.stats['rules_updated']}")
@@ -2902,6 +3105,85 @@ def import_static_routes(client: FTDAPIClient, filename: str, delay: float = 0.2
 
     return all_success
 
+def import_nat_rules(client: FTDAPIClient, filename: str, kind: Optional[str] = None,
+                     delay: float = 0.2, skip_missing: bool = False) -> bool:
+    """
+    Import NAT rules from JSON file to FTD.
+
+    Args:
+        client: Authenticated FTD API client
+        filename: Path to a NAT rules JSON file
+        kind: "object" or "manual"; None reads it from each rule's "type"
+              ("objectnatrule" / "manualnatrule")
+        delay: Delay in seconds between API calls
+        skip_missing: When True, a file that is not there is skipped instead
+                      of failing (output converted before NAT conversion
+                      existed has no NAT files)
+
+    Returns:
+        True if all imports successful, False if any failed
+    """
+    title = {"object": "Object NAT Rules", "manual": "Manual NAT Rules"}.get(str(kind), "NAT Rules")
+    _out(QUIET, f"\n{'-'*60}")
+    _out(QUIET, f"Importing {title} from {filename}")
+    _out(QUIET, f"{'-'*60}")
+
+    if skip_missing and not os.path.exists(filename):
+        _out(NORMAL, "  Skipped: file not found (no NAT rules were converted)")
+        return True
+
+    rules = load_json_file(filename)
+    if rules is None:
+        return False
+
+    if not rules:
+        _out(NORMAL, "  No NAT rules to import")
+        return True
+
+    # Interfaces and network objects are needed to resolve the rule references.
+    client.prefetch_interface_cache()
+    client.prefetch_network_object_cache()
+
+    kind_by_type = {"objectnatrule": "object", "manualnatrule": "manual"}
+    all_success = True
+    for i, rule in enumerate(rules, 1):
+        name = rule.get("name", "Unknown")
+        _out(NORMAL, f"  [{i}/{len(rules)}] Creating: {name}...", end=" ")
+
+        rule_kind = kind or kind_by_type.get(str(rule.get("type")))
+        if rule_kind is None:
+            client.record_stat("nat_rules_failed")
+            success, result = False, f"Unknown NAT rule type: {rule.get('type')}"
+        else:
+            success, result = client.create_nat_rule(rule, rule_kind)
+
+        if success:
+            if isinstance(result, str) and str(result).startswith("UPDATED"):
+                _out(NORMAL, "[UPDATED]")
+            else:
+                _out(NORMAL, "[OK]")
+        else:
+            _out(QUIET, f"[FAIL {result}]")
+            client.record_failure("NAT Rule", name, result)
+            all_success = False
+
+        if success:
+            _out_result(result)
+        time.sleep(delay)
+
+    return all_success
+
+
+def import_object_nat_rules(client: FTDAPIClient, filename: str, delay: float = 0.2, skip_missing: bool = False) -> bool:
+    """Import object NAT rules ({base}_object_nat_rules.json) to FTD."""
+    return import_nat_rules(client, filename, "object", delay=delay, skip_missing=skip_missing)
+
+
+def import_manual_nat_rules(client: FTDAPIClient, filename: str, delay: float = 0.2, skip_missing: bool = False) -> bool:
+    """Import manual NAT rules ({base}_manual_nat_rules.json) to FTD."""
+    return import_nat_rules(client, filename, "manual", delay=delay, skip_missing=skip_missing)
+
+
 def import_access_rules(client: FTDAPIClient, filename: str, delay: float = 0.2) -> bool:
     """
     Import access rules from JSON file to FTD.
@@ -3047,6 +3329,8 @@ Examples:
                        help='Import only service groups')
     parser.add_argument('--only-routes', action='store_true',
                        help='Import only static routes')
+    parser.add_argument('--only-nat-rules', action='store_true',
+                       help='Import only NAT rules (object NAT, then manual NAT)')
     parser.add_argument('--only-rules', action='store_true',
                        help='Import only access rules')
     
@@ -3055,7 +3339,7 @@ Examples:
                        help='Import a specific JSON file (overrides --base and --only flags)')
     parser.add_argument('--type',
                        choices=['address-objects', 'address-groups', 'service-objects', 
-                               'service-groups', 'routes', 'rules', 'security-zones',
+                               'service-groups', 'routes', 'nat-rules', 'rules', 'security-zones',
                                'physical-interfaces', 'etherchannels', 'bridge-groups', 'subinterfaces'],
                        help='Type of objects in the file (required with --file)')
     
@@ -3207,6 +3491,9 @@ Examples:
             record_phase("Service Groups", import_service_groups, client, args.file, delay=args.delay)
         elif args.type == 'routes':
             record_phase("Static Routes", import_static_routes, client, args.file, delay=args.delay)
+        elif args.type == 'nat-rules':
+            # Each rule's own "type" says whether it is an object or a manual NAT rule
+            record_phase("NAT Rules", import_nat_rules, client, args.file, delay=args.delay)
         elif args.type == 'rules':
             record_phase("Access Rules", import_access_rules, client, args.file, delay=args.delay)
     
@@ -3216,7 +3503,7 @@ Examples:
               args.only_security_zones,
               args.only_address_objects, args.only_address_groups, 
               args.only_service_objects, args.only_service_groups,
-              args.only_routes, args.only_rules]):
+              args.only_routes, args.only_nat_rules, args.only_rules]):
         
         _out(NORMAL, "\nSelective Import Mode:")
         imported_any = False
@@ -3268,6 +3555,12 @@ Examples:
             record_phase("Static Routes", import_static_routes, client, f"{args.base}_static_routes.json", delay=args.delay)
             imported_any = True
 
+        if args.only_nat_rules:
+            _out(NORMAL, "  - NAT Rules")
+            record_phase("Object NAT Rules", import_object_nat_rules, client, f"{args.base}_object_nat_rules.json", delay=args.delay)
+            record_phase("Manual NAT Rules", import_manual_nat_rules, client, f"{args.base}_manual_nat_rules.json", delay=args.delay)
+            imported_any = True
+
         if args.only_rules:
             _out(NORMAL, "  - Access Rules")
             record_phase("Access Rules", import_access_rules, client, f"{args.base}_access_rules.json", delay=args.delay)
@@ -3290,7 +3583,9 @@ Examples:
         _out(NORMAL, "  9. Service Objects")
         _out(NORMAL, "  10. Service Groups")
         _out(NORMAL, "  11. Static Routes")
-        _out(NORMAL, "  12. Access Rules")
+        _out(NORMAL, "  12. Object NAT Rules")
+        _out(NORMAL, "  13. Manual NAT Rules")
+        _out(NORMAL, "  14. Access Rules")
         
         # Step 1: Update physical interfaces
         record_phase("Physical Interfaces", import_physical_interfaces, client, f"{args.base}_physical_interfaces.json", delay=args.delay)
@@ -3325,7 +3620,14 @@ Examples:
         # Step 11: Import static routes
         record_phase("Static Routes", import_static_routes, client, f"{args.base}_static_routes.json", delay=args.delay)
 
-        # Step 12: Import access rules
+        # Steps 12-13: Import NAT rules. They need the interfaces, address
+        # objects and port objects above; access rules stay last so an inbound
+        # permit never exists without its translation. Output converted before
+        # NAT conversion existed has no NAT files: skip those, don't fail.
+        record_phase("Object NAT Rules", import_object_nat_rules, client, f"{args.base}_object_nat_rules.json", delay=args.delay, skip_missing=True)
+        record_phase("Manual NAT Rules", import_manual_nat_rules, client, f"{args.base}_manual_nat_rules.json", delay=args.delay, skip_missing=True)
+
+        # Step 14: Import access rules
         record_phase("Access Rules", import_access_rules, client, f"{args.base}_access_rules.json", delay=args.delay)
 
     if phase_timings:
@@ -3394,6 +3696,7 @@ Examples:
                 args.only_service_objects,
                 args.only_service_groups,
                 args.only_routes,
+                args.only_nat_rules,
                 args.only_rules,
             ]) else "full"),
             "workers": args.workers,

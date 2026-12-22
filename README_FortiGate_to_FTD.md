@@ -561,9 +561,9 @@ python FortiGateToFTDTool/ftd_api_importer.py --host 192.168.1.1 -u admin --depl
 | `--file`          | Import a specific JSON file (overrides `--base`/`--only`)    |
 | `--type`          | Object type for `--file` (required with `--file`)           |
 
-**Selective import flags:** `--only-physical-interfaces`, `--only-etherchannels`, `--only-subinterfaces`, `--only-bridge-groups`, `--only-security-zones`, `--only-address-objects`, `--only-address-groups`, `--only-service-objects`, `--only-service-groups`, `--only-routes`, `--only-rules`.
+**Selective import flags:** `--only-physical-interfaces`, `--only-etherchannels`, `--only-subinterfaces`, `--only-bridge-groups`, `--only-security-zones`, `--only-address-objects`, `--only-address-groups`, `--only-service-objects`, `--only-service-groups`, `--only-routes`, `--only-nat-rules`, `--only-rules`.
 
-**`--type` choices (for `--file`):** `address-objects`, `address-groups`, `service-objects`, `service-groups`, `routes`, `rules`, `security-zones`, `physical-interfaces`, `etherchannels`, `bridge-groups`, `subinterfaces`.
+**`--type` choices (for `--file`):** `address-objects`, `address-groups`, `service-objects`, `service-groups`, `routes`, `nat-rules`, `rules`, `security-zones`, `physical-interfaces`, `etherchannels`, `bridge-groups`, `subinterfaces`.
 
 ---
 
