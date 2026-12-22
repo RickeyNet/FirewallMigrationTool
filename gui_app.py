@@ -1854,6 +1854,12 @@ class App(tk.Tk):
             self.conv_input_label.configure(text=_convert_input_label(source))
             self.conv_browse_btn.configure(state=tk.NORMAL)
 
+        if self._current_source != source:
+            # A missing converter made _on_platform_change fall back to
+            # another source: redraw the source side for that one instead.
+            self._on_source_change()
+            return
+
         # The FortiGate YAML export how-to only applies to a FortiGate source.
         self._set_fortinet_help_visible(source == "FortiGate")
 
@@ -1884,22 +1890,32 @@ class App(tk.Tk):
         platform = self.platform_var.get()
         self._current_platform = platform
 
-        if platform == "Palo Alto PAN-OS":
-            if not _PA_AVAILABLE:
-                detail = f"\n\nError: {_PA_IMPORT_ERROR}" if _PA_IMPORT_ERROR else ""
-                search_path = _PA_DIR or "(not found)"
-                messagebox.showwarning(
-                    "PA Modules Missing",
-                    "Palo Alto converter modules not found.\n\n"
-                    f"Searched: {search_path}\n"
-                    "Make sure the FortiGateToPaloAltoTool directory exists "
-                    f"with all required .py files.{detail}",
-                )
-                self.platform_var.set("Cisco FTD")
-                self._current_platform = "Cisco FTD"
-                self._update_selective_import_options(self._current_platform)
-                return
+        if platform == "Palo Alto PAN-OS" and not _PA_AVAILABLE:
+            detail = f"\n\nError: {_PA_IMPORT_ERROR}" if _PA_IMPORT_ERROR else ""
+            search_path = _PA_DIR or "(not found)"
+            messagebox.showwarning(
+                "PA Modules Missing",
+                "Palo Alto converter modules not found.\n\n"
+                f"Searched: {search_path}\n"
+                "Make sure the FortiGateToPaloAltoTool directory exists "
+                f"with all required .py files.{detail}",
+            )
+            # Fall back to Cisco FTD, then carry on into the FTD branch below
+            # so the window title and every tab are redrawn for the pair that
+            # is now selected instead of keeping the previous one's.
+            platform = "Cisco FTD"
+            if platform not in self._targets_for_source(self._current_source):
+                # e.g. Cisco ASA only converts to PAN-OS: go back to the
+                # FortiGate source, which does offer Cisco FTD.
+                # _on_source_change notices and redraws the source side.
+                self.source_var.set("FortiGate")
+                self._current_source = "FortiGate"
+            self.platform_var.set(platform)
+            self._current_platform = platform
+            self._configure_target_selector(
+                self._targets_for_source(self._current_source))
 
+        if platform == "Palo Alto PAN-OS":
             # Update Convert tab - re-enable model combo if a FortiGate
             # target had disabled it.
             self.conv_model_combo.configure(state="readonly")
