@@ -164,7 +164,8 @@ This checklist tracks technical debt, performance hardening, and usability impro
     - `test_run_with_retry_non_retryable_fails_immediately` (400 fails on first attempt)
     - `test_run_indexed_thread_pool_empty_list` (completes without error)
 
-- [ ] Add pre-commit quality checks
+- [x] Add pre-commit quality checks
+  - Done: `.pre-commit-config.yaml` runs `ruff check` (rules in `pyproject.toml`) and `python -m pytest -q`; setup is in README "Development setup".
   - Suggested: `ruff` (or `flake8`) + `black` + `pytest`.
   - Benefit: Catch style/type/test issues before commit.
 

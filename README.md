@@ -162,6 +162,21 @@ pip install -r requirements.txt
 python -c "import yaml, requests, urllib3; print('All libraries installed!')"
 ```
 
+### Development setup
+
+Only needed if you plan to change the code. Install the build and test tools, then turn on the checks that run before each commit:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pre_commit install
+```
+
+Each commit then runs `ruff check` (rules in `pyproject.toml`) and the test suite (`python -m pytest -q`). To run both by hand without committing:
+
+```bash
+python -m pre_commit run --all-files
+```
+
 ---
 
 ========================================================================================================================================================================
